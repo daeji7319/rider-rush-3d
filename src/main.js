@@ -54,7 +54,7 @@ async function boot() {
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
   const scene = new THREE.Scene();
-  const camera = new THREE.PerspectiveCamera(62, window.innerWidth / Math.max(1, window.innerHeight), 0.1, 2300);
+  const camera = new THREE.PerspectiveCamera(62, window.innerWidth / Math.max(1, window.innerHeight), 0.1, 2800);
   camera.position.set(3.6, 4.2, 150);
 
   setLoader('진주 실제 지도를 불러오는 중…');
@@ -269,49 +269,75 @@ async function boot() {
   $('btnRetry').addEventListener('click', () => location.reload());
 
   // ── 카메라 업데이트 ────────────────────────────────────────────
-  function updateCamera(dt) {
+  function updateCamera(dt, t) {
     const s = player.state;
     const v = player.vehicle;
     const ratio = clamp(s.speed / v.top, 0, 1.3);
     const fx = Math.sin(s.heading),
       fz = Math.cos(s.heading);
+    const rx = fz, rz = -fx; // 오른쪽 벡터
+    const vibK = Math.min(1, s.speed / 10);
     if (cam.mode === 'third') {
-      const dist = 5.2 + Math.min(3.0, s.speed * 0.065);
-      const tx = s.x - fx * dist;
-      const tz = s.z - fz * dist;
-      const ty = 2.55 + Math.min(1.0, s.speed * 0.02);
+      const wantDist = 5.05 + Math.min(3.1, s.speed * 0.068);
+      // 코너링: 카메라가 바깥쪽으로 살짝 쏠리며 지연 추적 (속도가 높을수록 더 늦게 따라붙음)
+      const sway = -s.lean * 1.15;
+      // 카메라가 건물·상점 벽 안으로 들어가지 않도록 플레이어 뒤쪽을 훑어 거리 단축
+      let dist = wantDist;
+      for (let i = 1; i <= 6; i++) {
+        const dd = (wantDist * i) / 6;
+        const cx = s.x - fx * dd + rx * sway * (dd / wantDist);
+        const cz = s.z - fz * dd + rz * sway * (dd / wantDist);
+        if (world.collideCircle(cx, cz, 0.45)) {
+          dist = Math.max(1.25, (wantDist * (i - 1)) / 6);
+          break;
+        }
+      }
+      const tx = s.x - fx * dist + rx * sway * (dist / wantDist);
+      const tz = s.z - fz * dist + rz * sway * (dist / wantDist);
+      const ty = 2.5 + Math.min(1.05, s.speed * 0.022) + s.bob * 0.9;
       if (!cam.init) {
         cam.pos.set(tx, ty, tz);
         cam.fov = 62;
         cam.init = true;
       }
-      const k = 1 - Math.exp(-dt * 8);
+      const kRate = 8.6 - 2.8 * Math.min(1, ratio * 0.85);
+      const k = 1 - Math.exp(-dt * kRate);
       cam.pos.x += (tx - cam.pos.x) * k;
       cam.pos.y += (ty - cam.pos.y) * k;
       cam.pos.z += (tz - cam.pos.z) * k;
+      // 순간이동·벽 충돌 시 카메라가 벽 안에 남지 않게 보정
+      const fix = world.collideCircle(cam.pos.x, cam.pos.z, 0.4);
+      if (fix) { cam.pos.x = fix.x; cam.pos.z = fix.z; }
       camera.position.copy(cam.pos);
+      // 주행 노면 진동 (속도 비례 미세 흔들림)
+      const vibration = vibK * 0.016;
+      camera.position.x += Math.sin(t * 37.0) * vibration * 0.6 + (Math.random() - 0.5) * vibration;
+      camera.position.y += Math.sin(t * 29.0) * vibration * 0.85 + (Math.random() - 0.5) * vibration;
       if (s.shake > 0.001) {
         camera.position.x += (Math.random() - 0.5) * s.shake * 0.55;
         camera.position.y += (Math.random() - 0.5) * s.shake * 0.4;
       }
       camera.up.set(0, 1, 0);
-      camera.lookAt(s.x + fx * 8, 1.35, s.z + fz * 8);
-      camera.rotateZ(-s.lean * 0.22);
+      camera.lookAt(s.x + fx * 8.2 + rx * sway * 0.35, 1.32, s.z + fz * 8.2 + rz * sway * 0.35);
+      camera.rotateZ(-s.lean * 0.26);
       const targetFov = 60 + Math.min(1, ratio) * 14 + Math.min(s.speed, 50) * 0.22 + clamp(ratio - 1, 0, 0.3) * 18;
       cam.fov = damp(cam.fov, targetFov, 4, dt);
     } else {
       const eye = player.model ? player.model.eye : { y: 1.6, z: 0.05 };
       const px = s.x + fx * eye.z;
       const pz = s.z + fz * eye.z;
-      const py = eye.y + s.bob * 2.2;
+      const py = eye.y + s.bob * 2.4;
       camera.position.set(px, py, pz);
+      const vibration = vibK * 0.009;
+      camera.position.x += Math.sin(t * 41.0) * vibration * 0.5;
+      camera.position.y += Math.sin(t * 33.0) * vibration;
       if (s.shake > 0.001) {
         camera.position.x += (Math.random() - 0.5) * s.shake * 0.22;
         camera.position.y += (Math.random() - 0.5) * s.shake * 0.16;
       }
       camera.up.set(0, 1, 0);
       camera.lookAt(px + fx * 14, py - 0.45, pz + fz * 14);
-      camera.rotateZ(-s.lean * 0.75);
+      camera.rotateZ(-s.lean * 0.78);
       const targetFov = 72 + Math.min(1, ratio) * 10 + Math.min(s.speed, 50) * 0.12;
       cam.fov = damp(cam.fov, targetFov, 4, dt);
       cam.init = false;
@@ -383,7 +409,7 @@ async function boot() {
       const s = player.state;
       traffic.update(game.paused ? 0 : dt, ambientT, { x: s.x, z: s.z });
       world.update(dt, ambientT, camera, s);
-      updateCamera(dt);
+      updateCamera(dt, ambientT);
       const v = player.vehicle;
       audio.updateEngine(clamp(s.speed / v.top, 0, 1.2), input.throttle, !game.paused);
       if (frame % 2 === 0) drawPhoneMinimap();

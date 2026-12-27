@@ -17,11 +17,11 @@ const UNIT = {
 
 export function createModelMaterials() {
   return {
-    lit: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.55, metalness: 0.25, envMapIntensity: 0.9, emissive: 0x161a22, emissiveIntensity: 0 }),
-    part: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.38, metalness: 0.5, envMapIntensity: 1.1 }),
+    lit: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.64, metalness: 0.16, envMapIntensity: 0.85, emissive: 0x161a22, emissiveIntensity: 0 }),
+    part: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.3, metalness: 0.62, envMapIntensity: 1.25 }),
     glow: new THREE.MeshBasicMaterial({ vertexColors: true, toneMapped: false }),
     brake: new THREE.MeshBasicMaterial({ color: 0xff2020, toneMapped: false }),
-    glass: new THREE.MeshStandardMaterial({ color: 0x0a0e17, roughness: 0.06, metalness: 0.9, envMapIntensity: 1.5 }),
+    glass: new THREE.MeshStandardMaterial({ color: 0x0d1320, roughness: 0.04, metalness: 0.95, envMapIntensity: 1.9 }),
   };
 }
 
@@ -99,87 +99,139 @@ const C = {
   white: 0xe8eaee,
 };
 
-// 원형 바퀴 (rim + 스포크 + 타이어)
-function wheelBike(rig, z, R, tube, thin, x = 0) {
-  const torus = thin ? UNIT.torusBike : UNIT.torusMoto;
-  rig.add(torus, C.tire, { x, y: R, z, ry: Math.PI / 2, sx: R * (thin ? 1.9 : 1), sy: R, sz: R });
-  if (thin) {
-    // 자전거: 얇은 림 + 스포크 십자
-    rig.add(UNIT.disc, C.rim, { x, y: R, z, rz: Math.PI / 2, sx: R * 0.9, sy: 0.03, sz: R * 0.9 });
-    rig.add(UNIT.box, C.rim, { x, y: R, z, sx: 0.025, sy: R * 1.7, sz: 0.025 });
-    rig.add(UNIT.box, C.rim, { x, y: R, z, sx: 0.025, sy: 0.025, sz: R * 1.7 });
-  } else {
-    // 오토바이: 림 디스크
-    rig.add(UNIT.disc, C.rim, { x, y: R, z, rz: Math.PI / 2, sx: R * 0.55, sy: 0.11, sz: R * 0.55 });
-  }
+// 바퀴는 통짜로 병합하지 않고 별도 메시로 만들어 굴러가는 회전을 보여 준다
+function recordWheel(defs, z, R, thin, x = 0) {
+  defs.push({ z, R, thin, x });
+}
+function buildWheelMeshes(defs, mats) {
+  return defs.map((d) => {
+    const { z, R, thin, x } = d;
+    const parts = [];
+    const tube = thin ? 0.08 : 0.2;
+    const main = R / (1 + tube);
+    // 타이어
+    const tire = new THREE.TorusGeometry(main, main * tube, 7, 22);
+    tire.rotateY(Math.PI / 2);
+    parts.push(paint(tire, C.tire));
+    if (thin) {
+      // 자전거: 얇은 림 링 + 가는 스포크 5쌍 + 허브
+      const rim = new THREE.TorusGeometry(main * 0.86, main * 0.04, 5, 20);
+      rim.rotateY(Math.PI / 2);
+      parts.push(paint(rim, C.rim));
+      for (let k = 0; k < 5; k++) {
+        parts.push(paint(new THREE.BoxGeometry(0.008, main * 1.72, 0.008), C.chrome, { rx: (k * Math.PI) / 5 }));
+      }
+      const hub = new THREE.CylinderGeometry(main * 0.12, main * 0.12, 0.07, 8);
+      hub.rotateZ(Math.PI / 2);
+      parts.push(paint(hub, C.chrome));
+    } else {
+      // 오토바이: 림 디스크 + 굵은 스포크 5개 + 브레이크 디스크
+      const rim = new THREE.CylinderGeometry(main * 0.56, main * 0.56, 0.07, 14);
+      rim.rotateZ(Math.PI / 2);
+      parts.push(paint(rim, C.rim));
+      const disc = new THREE.CylinderGeometry(main * 0.78, main * 0.78, 0.012, 14);
+      disc.rotateZ(Math.PI / 2);
+      parts.push(paint(disc, 0x5a6068, { x: 0.045 }));
+      for (let k = 0; k < 5; k++) {
+        parts.push(paint(new THREE.BoxGeometry(0.05, main * 1.55, 0.05), C.dark, { rx: (k * Math.PI) / 5 }));
+      }
+      const hub = new THREE.CylinderGeometry(main * 0.17, main * 0.17, 0.1, 8);
+      hub.rotateZ(Math.PI / 2);
+      parts.push(paint(hub, C.chrome));
+    }
+    const mesh = new THREE.Mesh(mergeGeos(parts), mats.lit);
+    mesh.position.set(x, R, z);
+    mesh.userData.r = R;
+    mesh.frustumCulled = false;
+    return mesh;
+  });
 }
 
 // 라이더(사람) 부품 — 앉은 자세 파라미터로 조립
 function addRider(rig, pal, P) {
-  const { hip, shoulderY, shoulderZ, head, gripL, gripR, kneeY, kneeZ, footY, footZ, kneeX, torsoRx, leanArm } = P;
-  // 몸통(자켓)
-  rig.add(UNIT.box, pal.jacket, {
-    x: 0,
-    y: (hip.y + shoulderY) / 2,
-    z: (hip.z + shoulderZ) / 2,
-    sx: 0.42,
-    sy: (shoulderY - hip.y) / Math.cos(torsoRx) + 0.08,
-    sz: 0.27,
-    rx: torsoRx,
-  });
-  // 가슴 반사 스트립 (배달 자켓)
-  rig.add(UNIT.box, C.white, {
-    x: 0,
-    y: shoulderY - 0.16,
-    z: shoulderZ + 0.02,
-    sx: 0.36,
-    sy: 0.045,
-    sz: 0.275,
-    rx: torsoRx,
-  });
+  const { hip, shoulderY, shoulderZ, head, gripL, gripR, kneeY, kneeZ, footY, footZ, kneeX, torsoRx, leanArm, fullFace } = P;
+  const torsoLen = (shoulderY - hip.y) / Math.max(0.5, Math.cos(torsoRx));
+  const midY = (hip.y + shoulderY) / 2;
+  const midZ = (hip.z + shoulderZ) / 2;
+  // 몸통(자켓): 둥근 원통 + 어깨·골반 돔
+  rig.add(UNIT.cyl, pal.jacket, { x: 0, y: midY, z: midZ, sx: 0.205, sy: torsoLen + 0.06, sz: 0.158, rx: torsoRx });
+  rig.add(UNIT.sphLo, pal.jacket, { x: 0, y: shoulderY - 0.035, z: shoulderZ, sx: 0.252, sy: 0.152, sz: 0.188, rx: torsoRx });
+  rig.add(UNIT.sphLo, pal.jacket, { x: 0, y: hip.y - 0.02, z: hip.z + 0.02, sx: 0.215, sy: 0.16, sz: 0.185 });
+  // 가슴·등 반사 스트립 (배달 자켓)
+  rig.add(UNIT.box, C.white, { x: 0, y: shoulderY - 0.17, z: shoulderZ + 0.153, sx: 0.3, sy: 0.045, sz: 0.02, rx: torsoRx });
+  rig.add(UNIT.box, C.white, { x: 0, y: shoulderY - 0.19, z: shoulderZ - 0.153, sx: 0.32, sy: 0.05, sz: 0.02, rx: torsoRx });
+  // 배달 가방 멜빵
+  for (const side of [-1, 1]) {
+    rig.add(UNIT.box, C.dark, { x: side * 0.115, y: shoulderY - 0.19, z: shoulderZ + 0.15, sx: 0.05, sy: 0.38, sz: 0.022, rx: torsoRx });
+    rig.add(UNIT.box, C.dark, { x: side * 0.115, y: shoulderY - 0.17, z: shoulderZ - 0.16, sx: 0.05, sy: 0.4, sz: 0.022, rx: torsoRx });
+  }
+  // 지퍼 라인
+  rig.add(UNIT.box, 0x0b0d12, { x: 0, y: midY, z: midZ + 0.158, sx: 0.014, sy: torsoLen * 0.88, sz: 0.02, rx: torsoRx });
   // 어깨 → 손
   for (const side of [-1, 1]) {
-    const sx = side * 0.2;
-    const sh = V3(sx, shoulderY - 0.04, shoulderZ);
+    const sx = side * 0.215;
+    const sh = V3(sx, shoulderY - 0.05, shoulderZ);
     const grip = side < 0 ? gripL : gripR;
     const elbow = V3(
-      (sh.x + grip.x) / 2 + side * 0.08,
-      (sh.y + grip.y) / 2 - 0.06 + leanArm * 0.05,
+      (sh.x + grip.x) / 2 + side * 0.09,
+      (sh.y + grip.y) / 2 - 0.05 + leanArm * 0.05,
       (sh.z + grip.z) / 2 + 0.02
     );
-    rig.stick(sh, elbow, 0.062, pal.jacket);
+    rig.add(UNIT.sphLo, pal.jacket, { x: sh.x, y: sh.y, z: sh.z, sx: 0.095, sy: 0.09, sz: 0.095 });
+    rig.stick(sh, elbow, 0.064, pal.jacket);
+    rig.add(UNIT.sphLo, pal.jacket, { x: elbow.x, y: elbow.y, z: elbow.z, sx: 0.062, sy: 0.062, sz: 0.062 });
     rig.stick(elbow, grip, 0.05, pal.jacket);
-    rig.add(UNIT.sphLo, C.dark, { x: grip.x, y: grip.y, z: grip.z, sx: 0.06, sy: 0.055, sz: 0.07 });
+    rig.add(UNIT.sphLo, C.dark, { x: grip.x, y: grip.y, z: grip.z, sx: 0.064, sy: 0.058, sz: 0.075 });
   }
   // 다리
   for (const side of [-1, 1]) {
-    const hp = V3(side * 0.11, hip.y - 0.04, hip.z + 0.04);
+    const hp = V3(side * 0.115, hip.y - 0.04, hip.z + 0.04);
     const kn = V3(side * kneeX, kneeY, kneeZ);
     const ft = V3(side * kneeX, footY, footZ);
-    rig.stick(hp, kn, 0.075, C.pants);
-    rig.stick(kn, ft, 0.06, C.pants);
-    rig.add(UNIT.box, C.shoe, { x: ft.x, y: footY - 0.02, z: footZ + 0.06, sx: 0.1, sy: 0.08, sz: 0.24 });
+    rig.add(UNIT.sphLo, C.pants, { x: hp.x, y: hp.y, z: hp.z, sx: 0.095, sy: 0.1, sz: 0.095 });
+    rig.stick(hp, kn, 0.078, C.pants);
+    rig.add(UNIT.sphLo, C.dark, { x: kn.x, y: kn.y, z: kn.z, sx: 0.075, sy: 0.075, sz: 0.08 });
+    rig.stick(kn, ft, 0.062, C.pants);
+    rig.add(UNIT.box, C.shoe, { x: ft.x, y: footY - 0.02, z: footZ + 0.06, sx: 0.1, sy: 0.085, sz: 0.25 });
   }
   // 목
-  rig.stick(V3(0, shoulderY, shoulderZ), V3(0, head.y - 0.1, head.z), 0.055, C.dark);
+  rig.stick(V3(0, shoulderY, shoulderZ), V3(0, head.y - 0.11, head.z), 0.058, C.dark);
   // 헬멧
-  rig.add(UNIT.sph, pal.helmet, { x: 0, y: head.y, z: head.z, sx: 0.16, sy: 0.155, sz: 0.18 });
-  // 바이저(앞)
-  rig.add(UNIT.box, C.visor, { x: 0, y: head.y + 0.005, z: head.z + 0.13, sx: 0.24, sy: 0.085, sz: 0.09 });
-  // 헬멧 포인트 스트라이프
-  rig.add(UNIT.box, pal.accent ?? C.dark, { x: 0, y: head.y + 0.085, z: head.z - 0.01, sx: 0.07, sy: 0.05, sz: 0.3 });
+  rig.add(UNIT.sph, pal.helmet, { x: 0, y: head.y, z: head.z, sx: 0.162, sy: 0.158, sz: 0.185 });
+  // 바이저 (유광 반사 유리) + 검은 테두리
+  rig.addGlass(UNIT.sphLo, { x: 0, y: head.y, z: head.z + 0.07, sx: 0.148, sy: 0.082, sz: 0.128 });
+  rig.add(UNIT.box, C.dark, { x: 0, y: head.y - 0.022, z: head.z + 0.152, sx: 0.232, sy: 0.048, sz: 0.03 });
+  // 풀페이스 헬멧 턱 가드 (오토바이)
+  if (fullFace) rig.add(UNIT.box, pal.helmet, { x: 0, y: head.y - 0.112, z: head.z + 0.112, sx: 0.2, sy: 0.085, sz: 0.13 });
+  // 헬멧 포인트 스트라이프 · 뒤 반사 패치
+  rig.add(UNIT.box, pal.accent ?? C.dark, { x: 0, y: head.y + 0.09, z: head.z - 0.02, sx: 0.065, sy: 0.045, sz: 0.3 });
+  rig.add(UNIT.box, C.white, { x: 0, y: head.y + 0.02, z: head.z - 0.165, sx: 0.11, sy: 0.05, sz: 0.03 });
 }
 
-// 배달통 (뚜껑·반사띠·로고 포함)
-function addDeliveryBox(rig, pal, x, y, z, w, h, d) {
+// 배달통 (뚜껑·반사띠·스트랩·로고 패치·모서리 범퍼)
+function addDeliveryBox(rig, pal, x, y, z, w, h, d, lampDefs) {
   rig.add(UNIT.box, pal.box, { x, y, z, sx: w, sy: h, sz: d });
+  // 뚜껑 테두리
   rig.add(UNIT.box, pal.accent ?? 0x111111, { x, y: y + h / 2 + 0.025, z, sx: w + 0.03, sy: 0.055, sz: d + 0.03 });
+  // 뚜껑 위 고정 스트랩 2줄
+  rig.add(UNIT.box, C.dark, { x: x - w * 0.24, y: y + h / 2 + 0.058, z, sx: 0.045, sy: 0.02, sz: d + 0.02 });
+  rig.add(UNIT.box, C.dark, { x: x + w * 0.24, y: y + h / 2 + 0.058, z, sx: 0.045, sy: 0.02, sz: d + 0.02 });
   // 뒤쪽 반사 스트립 + 옆면 스트라이프
   rig.add(UNIT.box, C.white, { x, y: y + 0.02, z: z - d / 2 - 0.008, sx: w * 0.86, sy: 0.06, sz: 0.02 });
   rig.add(UNIT.box, pal.accent ?? 0x111111, { x: x + w / 2 + 0.008, y, z, sx: 0.02, sy: h * 0.34, sz: d * 0.8 });
   rig.add(UNIT.box, pal.accent ?? 0x111111, { x: x - w / 2 - 0.008, y, z, sx: 0.02, sy: h * 0.34, sz: d * 0.8 });
-  // 후미등
+  // 측면 로고 패치
+  rig.add(UNIT.box, C.white, { x: x + w / 2 + 0.016, y: y + h * 0.16, z, sx: 0.02, sy: h * 0.2, sz: d * 0.42 });
+  rig.add(UNIT.box, C.white, { x: x - w / 2 - 0.016, y: y + h * 0.16, z, sx: 0.02, sy: h * 0.2, sz: d * 0.42 });
+  // 모서리 범퍼
+  for (const sx of [-1, 1]) {
+    for (const sz of [-1, 1]) {
+      rig.add(UNIT.box, C.dark, { x: x + sx * (w / 2 - 0.02), y: y + h / 2 - 0.03, z: z + sz * (d / 2 - 0.02), sx: 0.06, sy: 0.07, sz: 0.06 });
+    }
+  }
+  // 후미 반사 스트립(기본 은은한 발광)
   rig.addGlow(UNIT.box, C.lightR, { x, y: y - h / 2 + 0.05, z: z - d / 2 - 0.02, sx: 0.16, sy: 0.055, sz: 0.03 });
+  if (lampDefs) lampDefs.push({ x, y: y - h / 2 + 0.05, z: z - d / 2 - 0.04, w });
 }
 
 function addMirrors(rig, x, y, z, color, wide = 0.3) {
@@ -196,6 +248,8 @@ export function buildRiderModel(mats, vehicleId, pal, bikeColor, cockpitTex) {
   const root = new THREE.Group(); // 월드 배치용
   const lean = new THREE.Group(); // 코너링 기울기
   root.add(lean);
+  const wheelDefs = [];
+  const lampDefs = [];
 
   let eye = { y: 1.58, z: 0.1 };
   let barY = 1.0,
@@ -205,8 +259,8 @@ export function buildRiderModel(mats, vehicleId, pal, bikeColor, cockpitTex) {
     const eb = vehicleId === 'ebike';
     const R = eb ? 0.35 : 0.335;
     const tube = eb ? 0.04 : 0.028;
-    wheelBike(rig, -0.52, R, tube, true);
-    wheelBike(rig, 0.55, R, tube, true);
+    recordWheel(wheelDefs, -0.52, R, true);
+    recordWheel(wheelDefs, 0.55, R, true);
     const col = eb ? 0xcfd6de : bikeColor;
     // 프레임
     rig.stick(V3(0, 0.32, -0.1), V3(0, 0.94, -0.2), tube, col); // 시트튜브
@@ -237,7 +291,7 @@ export function buildRiderModel(mats, vehicleId, pal, bikeColor, cockpitTex) {
       rig.add(UNIT.box, C.dark, { x: 0, y: 0.8, z: -0.53, sx: 0.2, sy: 0.03, sz: 0.4 });
     }
     // 배달 가방 / 통
-    addDeliveryBox(rig, pal, 0, eb ? 1.06 : 1.03, -0.54, eb ? 0.46 : 0.42, eb ? 0.46 : 0.42, 0.4);
+    addDeliveryBox(rig, pal, 0, eb ? 1.06 : 1.03, -0.54, eb ? 0.46 : 0.42, eb ? 0.46 : 0.42, 0.4, lampDefs);
     // 라이더
     addRider(rig, pal, {
       hip: V3(0, 1.06, -0.22),
@@ -259,8 +313,8 @@ export function buildRiderModel(mats, vehicleId, pal, bikeColor, cockpitTex) {
     barZ = 0.42;
   } else if (vehicleId === 'cub') {
     const R = 0.29;
-    wheelBike(rig, -0.6, R, 0.1, false);
-    wheelBike(rig, 0.62, R, 0.1, false);
+    recordWheel(wheelDefs, -0.6, R, false);
+    recordWheel(wheelDefs, 0.62, R, false);
     rig.add(UNIT.box, bikeColor, { x: 0, y: 0.52, z: 0.02, sx: 0.17, sy: 0.16, sz: 0.62 }); // 스텝스루 프레임
     rig.add(UNIT.box, bikeColor, { x: 0, y: 0.72, z: 0.36, sx: 0.44, sy: 0.66, sz: 0.07, rx: -0.22 }); // 레그실드
     rig.add(UNIT.box, bikeColor, { x: 0, y: 0.6, z: 0.62, sx: 0.14, sy: 0.09, sz: 0.5 }); // 앞 펜더
@@ -277,7 +331,7 @@ export function buildRiderModel(mats, vehicleId, pal, bikeColor, cockpitTex) {
     rig.stick(V3(-0.32, 1.08, 0.32), V3(0.32, 1.08, 0.32), 0.028, C.dark);
     addMirrors(rig, 0.31, 1.08, 0.31, C.dark);
     rig.add(UNIT.box, C.dark, { x: 0, y: 1.1, z: 0.38, sx: 0.14, sy: 0.06, sz: 0.1 });
-    addDeliveryBox(rig, pal, 0, 1.15, -0.76, 0.48, 0.46, 0.46);
+    addDeliveryBox(rig, pal, 0, 1.15, -0.76, 0.48, 0.46, 0.46, lampDefs);
     rig.add(UNIT.box, C.dark, { x: 0, y: 0.88, z: -0.72, sx: 0.24, sy: 0.03, sz: 0.48 });
     addRider(rig, pal, {
       hip: V3(0, 0.98, -0.24),
@@ -293,6 +347,7 @@ export function buildRiderModel(mats, vehicleId, pal, bikeColor, cockpitTex) {
       kneeX: 0.19,
       torsoRx: 0.22,
       leanArm: 0,
+      fullFace: true,
     });
     eye = { y: 1.57, z: -0.18 };
     barY = 1.08;
@@ -303,8 +358,8 @@ export function buildRiderModel(mats, vehicleId, pal, bikeColor, cockpitTex) {
     const big = vehicleId === 'nmax';
     const R = sport ? 0.31 : big ? 0.29 : 0.27;
     const wb = sport ? 0.7 : big ? 0.68 : 0.64;
-    wheelBike(rig, -wb, R, 0.1, false);
-    wheelBike(rig, wb + 0.02, R, 0.1, false);
+    recordWheel(wheelDefs, -wb, R, false);
+    recordWheel(wheelDefs, wb + 0.02, R, false);
     if (sport) {
       // 슈퍼스포츠 풀페어링
       rig.add(UNIT.box, bikeColor, { x: 0, y: 0.86, z: 0.56, sx: 0.42, sy: 0.42, sz: 0.5, rx: 0.32 }); // 노즈
@@ -320,7 +375,7 @@ export function buildRiderModel(mats, vehicleId, pal, bikeColor, cockpitTex) {
       rig.stick(V3(-0.3, 0.99, 0.44), V3(0.3, 0.99, 0.44), 0.028, C.dark);
       addMirrors(rig, 0.3, 1.0, 0.46, C.dark, 0.22);
       rig.stick(V3(0.2, 0.42, 0.1), V3(0.2, 0.56, -0.48), 0.055, C.chrome);
-      addDeliveryBox(rig, pal, 0, 1.18, -0.8, 0.48, 0.44, 0.44);
+      addDeliveryBox(rig, pal, 0, 1.18, -0.8, 0.48, 0.44, 0.44, lampDefs);
       rig.add(UNIT.box, C.dark, { x: 0, y: 1.02, z: -0.74, sx: 0.26, sy: 0.03, sz: 0.54 });
       addRider(rig, pal, {
         hip: V3(0, 1.08, -0.32),
@@ -336,6 +391,7 @@ export function buildRiderModel(mats, vehicleId, pal, bikeColor, cockpitTex) {
         kneeX: 0.2,
         torsoRx: 0.92,
         leanArm: 1,
+        fullFace: true,
       });
       eye = { y: 1.46, z: 0.02 };
       barY = 0.99;
@@ -357,7 +413,7 @@ export function buildRiderModel(mats, vehicleId, pal, bikeColor, cockpitTex) {
       rig.stick(V3(0.2, 0.3, 0.1), V3(0.2, 0.34, -0.56), 0.05, C.chrome); // 배기통
       rig.stick(V3(-0.08, 0.94, 0.46), V3(-0.08, R, wb + 0.02), 0.04, C.chrome);
       rig.stick(V3(0.08, 0.94, 0.46), V3(0.08, R, wb + 0.02), 0.04, C.chrome);
-      addDeliveryBox(rig, pal, 0, big ? 1.2 : 1.14, big ? -0.86 : -0.82, big ? 0.54 : 0.5, big ? 0.5 : 0.46, big ? 0.5 : 0.46);
+      addDeliveryBox(rig, pal, 0, big ? 1.2 : 1.14, big ? -0.86 : -0.82, big ? 0.54 : 0.5, big ? 0.5 : 0.46, big ? 0.5 : 0.46, lampDefs);
       addRider(rig, pal, {
         hip: V3(0, 1.0, -0.28),
         shoulderY: 1.46 * s,
@@ -372,6 +428,7 @@ export function buildRiderModel(mats, vehicleId, pal, bikeColor, cockpitTex) {
         kneeX: 0.19,
         torsoRx: 0.22,
         leanArm: 0,
+        fullFace: true,
       });
       eye = { y: 1.6 * s, z: -0.2 };
       barY = 1.06;
@@ -381,6 +438,25 @@ export function buildRiderModel(mats, vehicleId, pal, bikeColor, cockpitTex) {
 
   const body = rig.build(mats);
   lean.add(body);
+
+  // 굴러가는 바퀴 (별도 메시)
+  const wheelsGroup = new THREE.Group();
+  const wheels = buildWheelMeshes(wheelDefs, mats);
+  wheels.forEach((w) => wheelsGroup.add(w));
+  lean.add(wheelsGroup);
+
+  // 브레이크등 (제동 시 밝아짐)
+  const brakeMat = mats.brake.clone();
+  brakeMat.color.setRGB(0.3, 0.02, 0.02);
+  const brakeLamps = [];
+  for (const lp of lampDefs) {
+    const lg = new THREE.BoxGeometry(lp.w * 0.66, 0.075, 0.035);
+    const lm = new THREE.Mesh(lg, brakeMat);
+    lm.position.set(lp.x, lp.y, lp.z);
+    lm.frustumCulled = false;
+    lean.add(lm);
+    brakeLamps.push(lm);
+  }
 
   // ── 1인칭 콕핏 (핸들바 · 미러 · 계기판 · 핸들 폰) ────────────────
   const cockpit = new THREE.Group();
@@ -428,6 +504,9 @@ export function buildRiderModel(mats, vehicleId, pal, bikeColor, cockpitTex) {
     lean,
     body,
     cockpit,
+    wheels,
+    wheelsGroup,
+    brakeMat,
     eye,
     info: { top: VEHICLES.find((v) => v.id === vehicleId), name: vehicleId },
   };

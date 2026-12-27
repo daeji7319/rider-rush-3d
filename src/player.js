@@ -120,10 +120,12 @@ export function createPlayer(scene, world, traffic, mats, phoneCanvas, nav) {
     model = buildRiderModel(mats, v.id, PLAYER_PALETTE, v.color, { dash: dashTex, phone: phoneTex || dashTex });
     model.body.visible = !firstPerson;
     model.cockpit.visible = firstPerson;
+    if (model.wheelsGroup) model.wheelsGroup.visible = !firstPerson;
     model.root.position.set(s.x, 0, s.z);
     model.root.rotation.y = s.heading;
     root.add(model.root);
     lastDashKey = '';
+    brakeGlow = 0.25;
   }
 
   function setFirstPerson(fp) {
@@ -131,14 +133,20 @@ export function createPlayer(scene, world, traffic, mats, phoneCanvas, nav) {
     if (model) {
       model.body.visible = !fp;
       model.cockpit.visible = fp;
+      if (model.wheelsGroup) model.wheelsGroup.visible = !fp;
     }
   }
 
+  let brakeGlow = 0.25;
+  let braking = false;
+  let baseStreakOpacity = 0.3;
+
   function applyPreset(p) {
-    headMat2.opacity = p.headPool * 0.72;
+    headMat2.opacity = p.headPool * 0.6;
     headMat2.visible = p.headPool > 0.02;
     headMat2.color.setRGB(1.0, 0.92, 0.76);
-    streakMat.opacity = clamp(p.wet * 0.42, 0, 0.46);
+    baseStreakOpacity = clamp(p.wet * 0.42, 0, 0.46);
+    streakMat.opacity = baseStreakOpacity;
     streakMat.visible = p.wet > 0.02;
     mats.glow.color.setScalar(p.riderGlow);
     selfLight.intensity = p.id === 'day' ? 0 : p.id === 'dusk' ? 11 : 20;
@@ -153,6 +161,7 @@ export function createPlayer(scene, world, traffic, mats, phoneCanvas, nav) {
     s.steerSm = 0;
     s.energy = 100;
     zone = -1;
+    braking = false;
     syncModel(0);
   }
 
@@ -213,7 +222,23 @@ export function createPlayer(scene, world, traffic, mats, phoneCanvas, nav) {
     if (model) {
       model.root.position.set(0, 0, 0);
       model.root.rotation.y = 0;
+      // 코너링 기울기 + 미세한 차체 흔들림
       model.lean.rotation.z = s.lean;
+      model.lean.rotation.x = Math.sin(s.odometer * 6.5) * 0.004 * Math.min(1, s.speed / 6);
+      // 바퀴 회전
+      if (model.wheels && dt > 0) {
+        const d = (s.speed * dt) / 1;
+        for (const w of model.wheels) w.rotation.x += d / (w.userData.r || 0.3);
+      }
+      // 브레이크등: 제동 중에만 강하게 발광
+      const target = braking ? 1.0 : 0.22;
+      brakeGlow = damp(brakeGlow, target, braking ? 20 : 7, dt || 0.016);
+      if (model.brakeMat) {
+        const g = (world.preset && world.preset.riderGlow) || 1;
+        const b = brakeGlow * g;
+        model.brakeMat.color.setRGB(Math.min(1.4, 0.22 + b * 1.05), 0.02 + b * 0.07, 0.02 + b * 0.05);
+      }
+      if (streakMat) streakMat.opacity = baseStreakOpacity * (braking ? 1.5 : 1);
     }
   }
 
@@ -243,6 +268,7 @@ export function createPlayer(scene, world, traffic, mats, phoneCanvas, nav) {
       if (s.speed < top) s.speed += v.accel * throttle * (1 - s.speed / top) * dt;
     }
     if (brake > 0) s.speed = Math.max(0, s.speed - (v.brake || 17) * brake * dt);
+    braking = brake > 0.05 && s.speed > 0.15;
     const dragK = throttle > 0 ? 0.06 : 1.0;
     s.speed = Math.max(0, s.speed - (1.3 + s.speed * 0.1) * dragK * dt);
     if (s.speed > top) s.speed = Math.max(top, s.speed - 9 * dt);
