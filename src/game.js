@@ -540,7 +540,12 @@ export function createGame(ctx) {
     el.btnMute.querySelector('.ulabel').textContent = save.muted ? '꺼짐' : '소리';
     player.setVehicle(save.vehicle);
     const st = world.start;
-    player.reset(st.x, st.z, st.heading || 0);
+    const h0 = st.heading || 0;
+    // 도로 중앙선이 아니라 오른쪽 차로(우측통행)에서 출발
+    const near = nav.nearestOnGraph(st.x, st.z);
+    const edgeW = near ? nav.edges[near.e].w : 8;
+    const off = Math.min(1.5, edgeW * 0.18);
+    player.reset(st.x + -Math.cos(h0) * off, st.z + Math.sin(h0) * off, h0);
     player.applyPreset(world.preset);
     G.phase = 'wait';
     G.time = 0;
