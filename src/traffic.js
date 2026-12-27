@@ -224,7 +224,7 @@ export function createTraffic(scene, world, nav) {
         const mesh = makeCarMesh(type, color);
         group.add(mesh.group);
         const maxSpeed = type === 'truck' ? 8.6 + rnd() * 1.4 : type === 'taxi' ? 11.0 + rnd() * 2.0 : 9.4 + rnd() * 2.4;
-        const lane = Math.min(e.w * 0.22, 2.9);
+        const lane = Math.max(2.0, Math.min(e.w * 0.24, 2.9));
         const rx = -smp.dz, rz = smp.dx;
         cars.push({
           type,
