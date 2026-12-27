@@ -6,8 +6,8 @@
   <meta name="theme-color" content="#050912" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <meta name="description" content="비 오는 강남을 달리는 3D 배달 레이싱 — 라이더 러쉬" />
-  <title>라이더 러쉬 — 3D 배달 레이싱</title>
+  <meta name="description" content="비 오는 진주를 달리는 3D 배달 시뮬레이터 — 라이더 러쉬 (실제 OpenStreetMap 진주 지도)" />
+  <title>라이더 러쉬 — 진주 3D 배달 시뮬레이터</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b1224'/%3E%3Ccircle cx='32' cy='30' r='17' fill='%23ffd60a'/%3E%3Crect x='22' y='28' width='20' height='7' rx='3' fill='%23101218'/%3E%3C/svg%3E" />
   <link rel="stylesheet" href="style.css" />
 </head>
@@ -19,7 +19,6 @@
     <div id="chips">
       <div class="chip" id="chipBalance">₩0</div>
       <div class="chip chip-star" id="chipRating">★ 5.00</div>
-      <div class="chip chip-rank hidden" id="chipRank">1위 / 6명</div>
     </div>
 
     <div id="presetBar" class="preset-bar" role="group" aria-label="시간대 날씨">
@@ -112,7 +111,7 @@
   <div id="receipt" class="modal hidden" role="dialog" aria-label="정산서">
     <div class="modal-card receipt-card">
       <div class="modal-title">정산서</div>
-      <div id="receiptRank" class="receipt-rank">1위</div>
+      <div id="receiptStatus" class="receipt-status">배달 완료!</div>
       <div id="receiptTime" class="receipt-time"></div>
       <div id="receiptRows" class="receipt-rows"></div>
       <div class="rtotal"><span>총 정산</span><span id="receiptTotal" class="rtotal-val pos">+₩0</span></div>
@@ -142,9 +141,9 @@
   <div id="start" class="start">
     <div class="start-inner">
       <div class="start-brand">
-        <div class="start-en">RIDER RUSH · 3D DELIVERY RACING</div>
+        <div class="start-en">RIDER RUSH · JINJU 3D DELIVERY</div>
         <h1 class="start-title">라이더 러쉬</h1>
-        <div class="start-sub">비 오는 강남, 먼저 배달하면 이긴다</div>
+        <div class="start-sub">비 오는 진주, 오늘도 안전 배달</div>
       </div>
       <div class="start-card">
         <div class="start-row"><span>현재 탈것</span><b id="startVehicle">픽시 자전거</b></div>
@@ -152,9 +151,12 @@
         <div class="start-row"><span>기록</span><b id="startRecord">첫 배달을 기다리는 중</b></div>
       </div>
       <button id="btnStart" class="btn-start" type="button">배달 시작 ▶</button>
-      <div class="start-hint">왼손 조향 · 오른손 가속/브레이크 · 폰 내비를 따라가세요<br />데스크톱: WASD/방향키 · C 시점 · H 경적 · E 수락 · G 차고</div>
+      <div class="start-hint">왼손 조향 · 오른손 가속/브레이크 · 폰 내비를 따라가세요<br />데스크톱: WASD/방향키 · C 시점 · H 경적 · E 수락 · G 차고<br /><span class="map-credit-inline">진주 충무공동·혁신도시 실제 지도 · © OpenStreetMap contributors</span></div>
     </div>
   </div>
+
+  <!-- ══════════ 지도 출처 ══════════ -->
+  <div id="mapCredit" class="map-credit">진주 실제 지도 · © OpenStreetMap contributors</div>
 
   <!-- ══════════ 로딩 · 오류 ══════════ -->
   <div id="loader" class="overlay">

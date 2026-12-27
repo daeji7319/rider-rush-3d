@@ -1,19 +1,10 @@
 import THREE from './three.js';
-import {
-  GRID,
-  HALF,
-  PITCH,
-  WORLD_HALF,
-  VEHICLES,
-  PLAYER_PALETTE,
-  nodeX,
-  nodeZ,
-} from './config.js';
+import { VEHICLES, PLAYER_PALETTE } from './config.js';
 import { clamp, damp, makeCanvas, canvasTexture } from './util.js';
 import { buildRiderModel } from './models.js';
 import { makeBlobTex, makeStreakTex, KFONT } from './textures.js';
 
-export function createPlayer(scene, world, traffic, mats, phoneCanvas) {
+export function createPlayer(scene, world, traffic, mats, phoneCanvas, nav) {
   const glowTex = world.glowTex;
   const streakTex = makeStreakTex();
   const blobTex = makeBlobTex();
@@ -108,7 +99,7 @@ export function createPlayer(scene, world, traffic, mats, phoneCanvas) {
   let bumpCd = 0;
   let angryCd = 0; // 경적 반응? 미사용
   const callbacks = { onViolation: null, onCrash: null, onBump: null };
-  let zone = { ix: -1, iz: -1, inside: false };
+  let zone = -1;
 
   function disposeModel() {
     if (!model) return;
@@ -161,7 +152,7 @@ export function createPlayer(scene, world, traffic, mats, phoneCanvas) {
     s.lean = 0;
     s.steerSm = 0;
     s.energy = 100;
-    zone.inside = false;
+    zone = -1;
     syncModel(0);
   }
 
@@ -251,8 +242,8 @@ export function createPlayer(scene, world, traffic, mats, phoneCanvas) {
     if (throttle > 0) {
       if (s.speed < top) s.speed += v.accel * throttle * (1 - s.speed / top) * dt;
     }
-    if (brake > 0) s.speed = Math.max(0, s.speed - 17 * brake * dt);
-    const dragK = throttle > 0 ? 0.35 : 1.0;
+    if (brake > 0) s.speed = Math.max(0, s.speed - (v.brake || 17) * brake * dt);
+    const dragK = throttle > 0 ? 0.06 : 1.0;
     s.speed = Math.max(0, s.speed - (1.3 + s.speed * 0.1) * dragK * dt);
     if (s.speed > top) s.speed = Math.max(top, s.speed - 9 * dt);
 
@@ -262,9 +253,9 @@ export function createPlayer(scene, world, traffic, mats, phoneCanvas) {
     }
 
     // 조향
-    s.steerSm = damp(s.steerSm, steer, 9, dt);
-    const spdFactor = 1 - 0.55 * Math.min(1, s.speed / v.top);
-    const grip = 0.32 + 0.68 * Math.min(1, s.speed / 2.5);
+    s.steerSm = damp(s.steerSm, steer, 12, dt);
+    const spdFactor = 1 - 0.5 * Math.min(1, s.speed / v.top);
+    const grip = 0.32 + 0.68 * Math.min(1, s.speed / 2.2);
     const turnRate = v.turn * spdFactor * grip;
     s.heading -= s.steerSm * turnRate * dt;
     // 기울기 (오른쪽 조향 = +
@@ -281,28 +272,27 @@ export function createPlayer(scene, world, traffic, mats, phoneCanvas) {
     s.z += dz;
     s.odometer += Math.hypot(dx, dz);
 
-    // 블록(건물+인도) 충돌
+    // 실제 건물(OSM 풋프린트) 충돌
     const R = 0.6;
-    for (const b of world.blocks) {
-      const rx = s.x - b.x,
-        rz = s.z - b.z;
-      const ex = b.half + R,
-        ez = b.half + R;
-      if (Math.abs(rx) < ex && Math.abs(rz) < ez) {
-        const px = ex - Math.abs(rx);
-        const pz = ez - Math.abs(rz);
-        const hard = s.speed > 2.5 && wallCd <= 0;
-        if (px < pz) {
-          hitWall(b.x + Math.sign(rx || fx || 1) * ex, s.z, hard);
-        } else {
-          hitWall(s.x, b.z + Math.sign(rz || fz || 1) * ez, hard);
-        }
-      }
+    const col = world.collideCircle(s.x, s.z, R);
+    if (col) {
+      s.x = col.x;
+      s.z = col.z;
+      const hard = s.speed > 2.5 && wallCd <= 0;
+      if (hard) {
+        wallCd = 0.45;
+        s.speed *= 0.45;
+        s.shake = Math.min(1, s.shake + 0.35);
+        if (callbacks.onBump) callbacks.onBump();
+      } else s.speed *= 0.9;
     }
     // 월드 경계
-    const lim = WORLD_HALF - R;
-    if (Math.abs(s.x) > lim) hitWall(Math.sign(s.x) * lim, s.z, s.speed > 2.5 && wallCd <= 0);
-    if (Math.abs(s.z) > lim) hitWall(s.x, Math.sign(s.z) * lim, s.speed > 2.5 && wallCd <= 0);
+    const rct = world.rect;
+    const lim = R;
+    if (s.x < rct[0] + lim) hitWall(rct[0] + lim, s.z, s.speed > 2.5 && wallCd <= 0);
+    if (s.x > rct[1] - lim) hitWall(rct[1] - lim, s.z, s.speed > 2.5 && wallCd <= 0);
+    if (s.z < rct[2] + lim) hitWall(s.x, rct[2] + lim, s.speed > 2.5 && wallCd <= 0);
+    if (s.z > rct[3] - lim) hitWall(s.x, rct[3] - lim, s.speed > 2.5 && wallCd <= 0);
 
     // 자동차 충돌
     for (const c of traffic.cars) {
@@ -348,23 +338,34 @@ export function createPlayer(scene, world, traffic, mats, phoneCanvas) {
       }
     }
 
-    // 신호 위반 판정 (교차로 진입 순간)
-    const ix = clamp(Math.round(s.x / PITCH + HALF), 0, GRID - 1);
-    const iz = clamp(Math.round(s.z / PITCH + HALF), 0, GRID - 1);
-    const nx0 = nodeX(ix),
-      nz0 = nodeZ(iz);
-    const inside = Math.abs(s.x - nx0) < 8.1 && Math.abs(s.z - nz0) < 8.1;
-    if (inside && !(zone.inside && zone.ix === ix && zone.iz === iz)) {
-      zone.inside = true;
-      zone.ix = ix;
-      zone.iz = iz;
-      const axis = Math.abs(fx) > Math.abs(fz) ? 'ew' : 'ns';
-      const st = traffic.lights(ix, iz);
-      if (st && st[axis] === 'red' && s.speed > 1.5) {
-        if (callbacks.onViolation) callbacks.onViolation(ix, iz);
+    // 신호 위반 판정 (신호등 교차로 진입 순간)
+    let inZone = -1;
+    if (nav) {
+      const sigs = nav.signals;
+      for (let i = 0; i < sigs.length; i++) {
+        const sg = sigs[i];
+        const ddx = s.x - sg.x, ddz = s.z - sg.z;
+        if (ddx * ddx + ddz * ddz < sg.r * sg.r) {
+          inZone = sg.n;
+          break;
+        }
       }
-    } else if (!inside) {
-      zone.inside = false;
+    }
+    if (inZone !== -1) {
+      if (zone !== inZone) {
+        zone = inZone;
+        const sig = nav.signalByNode.get(inZone);
+        const st = nav.signalState(inZone, t);
+        if (sig && st) {
+          const g = nav.signalGroup(sig, fx, fz);
+          const light = g === 0 ? st.g0 : st.g1;
+          if (light === 'red' && s.speed > 1.5) {
+            if (callbacks.onViolation) callbacks.onViolation(inZone);
+          }
+        }
+      }
+    } else {
+      zone = -1;
     }
 
     if (wallCd > 0) wallCd -= dt;

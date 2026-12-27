@@ -1,17 +1,17 @@
 import { VEHICLES, PRESETS, PRESET_ORDER, DEFAULT_SAVE } from './config.js';
 import { clamp, formatWon } from './util.js';
-import { buildRoute, routeProgress, fmtDist, TURN_LABEL } from './nav.js';
+import { fmtDist, TURN_LABEL } from './nav.js';
 
 const SAVE_KEY = 'rider-rush-3d-save-v1';
 const $ = (id) => document.getElementById(id);
 
 const OFFER_TIME = 15;
 const PICKUP_TIME = 1.2;
-const PICKUP_RADIUS = 5.5;
-const DROP_RADIUS = 6.2;
+const PICKUP_RADIUS = 6.5;
+const DROP_RADIUS = 7.5;
 
 export function createGame(ctx) {
-  const { player, traffic, world, audio } = ctx;
+  const { player, traffic, world, audio, nav } = ctx;
 
   // ── 저장 데이터 ────────────────────────────────────────────────
   const save = loadSave();
@@ -26,8 +26,6 @@ export function createGame(ctx) {
       if (typeof d.balance === 'number' && isFinite(d.balance)) out.balance = Math.round(d.balance);
       if (typeof d.rating === 'number' && isFinite(d.rating)) out.rating = clamp(d.rating, 1, 5);
       if (typeof d.deliveries === 'number') out.deliveries = Math.max(0, Math.round(d.deliveries));
-      if (typeof d.wins === 'number') out.wins = Math.max(0, Math.round(d.wins));
-      if (typeof d.bestRank === 'number') out.bestRank = d.bestRank;
       if (typeof d.bestFastest === 'number') out.bestFastest = d.bestFastest;
       if (Array.isArray(d.owned)) out.owned = Array.from(new Set([0, ...d.owned.filter((x) => Number.isInteger(x) && x >= 0 && x < VEHICLES.length)]));
       if (Number.isInteger(d.vehicle) && out.owned.includes(d.vehicle)) out.vehicle = d.vehicle;
@@ -58,7 +56,6 @@ export function createGame(ctx) {
     route: null,
     progress: null,
     segIdx: 0,
-    rank: 1,
     preset: save.preset || 'rain',
     tagTimer: 0,
     lastOfferTick: -1,
@@ -69,7 +66,6 @@ export function createGame(ctx) {
     hud: $('hud'),
     chipBalance: $('chipBalance'),
     chipRating: $('chipRating'),
-    chipRank: $('chipRank'),
     presetBar: $('presetBar'),
     offer: $('offer'),
     offerTimer: $('offerTimer'),
@@ -91,7 +87,7 @@ export function createGame(ctx) {
     phoneDist: $('phoneDist'),
     phoneTarget: $('phoneTarget'),
     receipt: $('receipt'),
-    receiptRank: $('receiptRank'),
+    receiptStatus: $('receiptStatus'),
     receiptRows: $('receiptRows'),
     receiptTotal: $('receiptTotal'),
     receiptStars: $('receiptStars'),
@@ -126,7 +122,7 @@ export function createGame(ctx) {
   }
 
   // ── 칩 · HUD ───────────────────────────────────────────────────
-  let lastChip = { bal: null, rat: null, rank: null, veh: null, spd: null, en: null };
+  let lastChip = { bal: null, rat: null, veh: null, spd: null, en: null };
   function updateChips() {
     const b = formatWon(save.balance);
     if (b !== lastChip.bal) {
@@ -139,12 +135,6 @@ export function createGame(ctx) {
       el.chipRating.textContent = r;
       el.chipRating.classList.toggle('low', save.rating < 3.5);
       lastChip.rat = r;
-    }
-    const rk = G.order ? `${G.rank}위 / ${1 + traffic.riders.length}명` : '';
-    if (rk !== lastChip.rank) {
-      el.chipRank.textContent = rk;
-      el.chipRank.classList.toggle('hidden', !G.order);
-      lastChip.rank = rk;
     }
   }
 
@@ -213,34 +203,34 @@ export function createGame(ctx) {
     el.phoneTarget.textContent = target;
   }
 
-  // ── 배차 생성 ──────────────────────────────────────────────────
+  // ── 배차 생성 (실제 OSM POI 이름·좌표 사용) ─────────────────
   function makeOffer() {
     const s = player.state;
     let pick = null;
-    for (let attempt = 0; attempt < 40; attempt++) {
+    for (let attempt = 0; attempt < 50; attempt++) {
       const shop = world.shops[Math.floor(Math.random() * world.shops.length)];
-      const pd = buildRoute(s.x, s.z, shop.x, shop.z).length;
-      if (pd < 60 || pd > 360) continue;
+      const pd = nav.buildRoute(s.x, s.z, shop.x, shop.z).length;
+      if (pd < 50 || pd > 420) continue;
       const cands = world.drops.filter((d) => {
-        if (d.id === shop.id) return false;
-        const dd = Math.abs(d.bx - shop.bx) + Math.abs(d.bz - shop.bz);
-        return dd >= 1 && dd <= 5;
+        if (d.id === shop.id || d.name === shop.name) return false;
+        const dd0 = Math.hypot(d.x - shop.x, d.z - shop.z);
+        return dd0 >= 110 && dd0 <= 850;
       });
       if (!cands.length) continue;
       const drop = cands[Math.floor(Math.random() * cands.length)];
-      const dd = buildRoute(shop.x, shop.z, drop.x, drop.z).length;
-      if (dd < 80) continue;
+      const dd = nav.buildRoute(shop.x, shop.z, drop.x, drop.z).length;
+      if (dd < 100 || dd > 800) continue;
       pick = { shop, drop, pickupDist: pd, dropDist: dd };
       break;
     }
     if (!pick) {
       const shop = world.shops[Math.floor(Math.random() * world.shops.length)];
-      const drop = world.drops.find((d) => d.id !== shop.id);
+      const drop = world.drops.filter((d) => d.id !== shop.id)[Math.floor(Math.random() * Math.max(1, world.drops.length - 1))] || world.drops[0];
       pick = {
         shop,
         drop,
-        pickupDist: buildRoute(s.x, s.z, shop.x, shop.z).length,
-        dropDist: buildRoute(shop.x, shop.z, drop.x, drop.z).length,
+        pickupDist: nav.buildRoute(s.x, s.z, shop.x, shop.z).length,
+        dropDist: nav.buildRoute(shop.x, shop.z, drop.x, drop.z).length,
       };
     }
     const base = Math.round((3000 + ((pick.pickupDist + pick.dropDist) / 100) * 620) / 100) * 100;
@@ -304,8 +294,7 @@ export function createGame(ctx) {
     G.phase = 'toPickup';
     setRouteTo(o.shop);
     world.setTarget('pickup', o.shop);
-    traffic.startOrder(o.shop, o.drop, player.vehicle.top, player.state.x, player.state.z);
-    toast('배차 수락! 픽업지로 이동하세요', 'good');
+    toast(`${o.shop.name} 픽업지로 이동하세요`, 'good');
     updateChips();
   }
 
@@ -320,9 +309,9 @@ export function createGame(ctx) {
 
   function setRouteTo(poi) {
     const s = player.state;
-    G.route = buildRoute(s.x, s.z, poi.x, poi.z);
+    G.route = nav.buildRoute(s.x, s.z, poi.x, poi.z);
     G.segIdx = 0;
-    G.progress = routeProgress(G.route, s.x, s.z, 0);
+    G.progress = nav.routeProgress(G.route, s.x, s.z, 0);
   }
 
   function startPickup() {
@@ -348,37 +337,29 @@ export function createGame(ctx) {
     const v = player.vehicle;
     const par = o.dropDist / Math.max(6, v.top * 0.58) + 14;
     const fastBonus = serviceTime <= par ? Math.min(2500, 1000 + Math.round((par - serviceTime) * 40)) : 0;
-    const ahead = traffic.riders.filter((r) => r.place > 0).length;
-    const rank = clamp(ahead + 1, 1, 1 + traffic.riders.length);
-    const pct = [0.3, 0.18, 0.1, 0.04, 0, 0][rank - 1] || 0;
-    const rankBonus = Math.round((o.base * pct) / 100) * 100;
     const fuelCost = player.refill();
-    const total = o.base + o.peak + o.rain + fastBonus + rankBonus - o.violationFee - o.collisionFee - fuelCost;
+    const total = o.base + o.peak + o.rain + fastBonus - o.violationFee - o.collisionFee - fuelCost;
 
     save.balance += total;
     save.deliveries += 1;
     save.totalEarned += Math.max(0, total);
-    if (rank === 1) save.wins += 1;
-    if (rank < save.bestRank) save.bestRank = rank;
     if (!save.bestFastest || totalTime < save.bestFastest) save.bestFastest = totalTime;
     persist();
 
     const rows = [];
     rows.push({ label: '기본료', value: o.base });
     if (fastBonus > 0) rows.push({ label: '빠른 배달 보너스', value: fastBonus, note: `목표 ${Math.round(par)}초 · 실제 ${Math.round(serviceTime)}초` });
-    if (rankBonus > 0) rows.push({ label: `순위 보너스 (${rank}위)`, value: rankBonus });
     if (o.peak) rows.push({ label: '피크타임 할증', value: o.peak });
     if (o.rain) rows.push({ label: '우천 할증', value: o.rain });
     if (o.violationFee) rows.push({ label: `신호 위반 과태료 (${o.violations}건)`, value: -o.violationFee, neg: true });
     if (o.collisionFee) rows.push({ label: `접촉 사고 감점 (${o.collisions}건)`, value: -o.collisionFee, neg: true });
     if (fuelCost > 0) rows.push({ label: `${v.energy.label}비`, value: -fuelCost, neg: true });
-    G.receipt = { rows, total, rank, totalTime, serviceTime, starDelta: o.starDelta, fastBonus, rankBonus };
+    G.receipt = { rows, total, totalTime, serviceTime, starDelta: o.starDelta, fastBonus, dropName: o.drop.name };
     G.order = null;
     G.route = null;
     G.progress = null;
     G.phase = 'receipt';
     G.paused = true;
-    traffic.endOrder();
     world.setTarget(null, null);
     audio.complete();
     showReceipt();
@@ -387,8 +368,7 @@ export function createGame(ctx) {
 
   function showReceipt() {
     const r = G.receipt;
-    el.receiptRank.textContent = `${1 + traffic.riders.length}명 중 ${r.rank}위로 배달 완료!`;
-    el.receiptRank.className = 'receipt-rank rank-' + Math.min(r.rank, 4);
+    if (el.receiptStatus) el.receiptStatus.textContent = `${r.dropName || '고객'} 배달 완료!`;
     el.receiptTime.textContent = `총 ${Math.round(r.totalTime)}초 · 배달 ${Math.round(r.serviceTime)}초`;
     el.receiptRows.innerHTML = r.rows
       .map(
@@ -448,41 +428,6 @@ export function createGame(ctx) {
     audio.bump();
   };
 
-  traffic.onRiderFinish = (r, place) => {
-    if (G.phase === 'toPickup' || G.phase === 'pickup' || G.phase === 'toDrop') {
-      if (place === 1) toast(`${r.name}가 1위로 도착!`, '');
-      else if (place === 2) toast(`${r.name} 2위 도착`, '');
-    }
-  };
-
-  // ── 순위 계산 ──────────────────────────────────────────────────
-  let rankCalcCd = 0;
-  function calcRank() {
-    if (!G.order || !G.progress) return;
-    let myRemain = G.progress.remaining + (G.phase === 'toPickup' || G.phase === 'pickup' ? G.order.dropDist : 0);
-    if (G.phase === 'pickup') myRemain = G.order.dropDist;
-    let ahead = 0;
-    for (const r of traffic.riders) {
-      if (r.place > 0) {
-        ahead++;
-        continue;
-      }
-      if (!r.wps || !r.wps.length) continue;
-      let d = 0;
-      let px = r.x,
-        pz = r.z;
-      for (let i = r.wpIdx; i < r.wps.length; i++) {
-        d += Math.hypot(r.wps[i].x - px, r.wps[i].z - pz);
-        px = r.wps[i].x;
-        pz = r.wps[i].z;
-      }
-      if (r.phase === 'toPickup') d += G.order.dropDist;
-      if (r.phase === 'pickup') d = G.order.dropDist + 12;
-      if (d < myRemain) ahead++;
-    }
-    G.rank = clamp(ahead + 1, 1, 1 + traffic.riders.length);
-  }
-
   // ── 프리셋 ─────────────────────────────────────────────────────
   function setPreset(id) {
     if (!PRESETS[id]) return;
@@ -506,7 +451,7 @@ export function createGame(ctx) {
   function renderGarage() {
     el.garageBalance.textContent = '보유 ' + formatWon(save.balance);
     const cur = save.vehicle;
-    el.garageStats.textContent = `완료 배달 ${save.deliveries}건 · 1위 ${save.wins}회 · 최고 순위 ${save.bestRank === 99 ? '-' : save.bestRank + '위'} · 최단 배달 ${save.bestFastest ? Math.round(save.bestFastest) + '초' : '-'}`;
+    el.garageStats.textContent = `완료 배달 ${save.deliveries}건 · 최단 배달 ${save.bestFastest ? Math.round(save.bestFastest) + '초' : '-'} · 누적 수입 ${formatWon(save.totalEarned)}`;
     el.garageList.innerHTML = '';
     VEHICLES.forEach((v, i) => {
       const owned = save.owned.includes(i);
@@ -524,9 +469,9 @@ export function createGame(ctx) {
           <div class="gprice">${owned ? (current ? '탑승 중' : '보유') : formatWon(v.price)}</div>
         </div>
         <div class="gstats">
-          ${statBar('속도', v.top / 40)}
-          ${statBar('가속', v.accel / 12)}
-          ${statBar('조향', v.turn / 2.75)}
+          ${statBar('속도', v.top / 50)}
+          ${statBar('가속', v.accel / 24)}
+          ${statBar('조향', v.turn / 3.2)}
           ${statBar('유지비', v.energy.cost === 0 ? 1 : 1 - v.energy.cost / 300)}
         </div>
         <button class="gbtn" data-i="${i}" ${current ? 'disabled' : ''} ${!owned && !afford ? 'disabled' : ''}>${btnLabel}</button>`;
@@ -584,7 +529,7 @@ export function createGame(ctx) {
   function refreshStartInfo() {
     if (el.startBalance) el.startBalance.textContent = formatWon(save.balance);
     if (el.startVehicle) el.startVehicle.textContent = VEHICLES[save.vehicle].name;
-    if (el.startRecord) el.startRecord.textContent = save.deliveries > 0 ? `배달 ${save.deliveries}건 · 1위 ${save.wins}회` : '첫 배달을 기다리는 중';
+    if (el.startRecord) el.startRecord.textContent = save.deliveries > 0 ? `배달 ${save.deliveries}건 · 최단 배달 ${Math.round(save.bestFastest)}초` : '첫 배달을 기다리는 중';
   }
 
   function start() {
@@ -596,7 +541,8 @@ export function createGame(ctx) {
     el.btnMute.classList.toggle('muted', save.muted);
     el.btnMute.querySelector('.ulabel').textContent = save.muted ? '꺼짐' : '소리';
     player.setVehicle(save.vehicle);
-    player.reset(-71.95, -66, 0);
+    const st = world.start;
+    player.reset(st.x, st.z, st.heading || 0);
     player.applyPreset(world.preset);
     G.phase = 'wait';
     G.time = 0;
@@ -626,7 +572,7 @@ export function createGame(ctx) {
     // 내비 진행
     if ((G.phase === 'toPickup' || G.phase === 'toDrop') && G.route) {
       const s = player.state;
-      G.progress = routeProgress(G.route, s.x, s.z, G.segIdx);
+      G.progress = nav.routeProgress(G.route, s.x, s.z, G.segIdx);
       G.segIdx = G.progress.segIdx;
       const poi = G.phase === 'toPickup' ? G.order.shop : G.order.drop;
       const dPoi = Math.hypot(s.x - poi.x, s.z - poi.z);
@@ -644,11 +590,6 @@ export function createGame(ctx) {
       }
     }
 
-    rankCalcCd -= dt;
-    if (rankCalcCd <= 0) {
-      rankCalcCd = 0.25;
-      calcRank();
-    }
     updateHud();
   }
 
@@ -667,8 +608,7 @@ export function createGame(ctx) {
       speed: s.speed,
       route: G.route && G.phase !== 'pickup' ? G.route.poly : null,
       target,
-      riders: traffic.getRiders(),
-      lights: traffic.lights,
+      signalState: (nodeIdx) => traffic.signalState(nodeIdx, G.time),
       time: G.time,
       active: G.phase !== 'title',
     };

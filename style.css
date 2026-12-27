@@ -109,15 +109,10 @@ button:focus-visible {
 .chip-star.low {
   color: #ff7a85;
 }
-.chip-rank {
-  color: #bfe9ff;
-  border-color: rgba(56, 225, 255, 0.45);
-  background: rgba(8, 24, 38, 0.8);
-}
 
 .preset-bar {
   position: absolute;
-  top: calc(var(--safe-t) + 106px);
+  top: calc(var(--safe-t) + 109px);
   left: calc(var(--safe-l) + 10px);
   display: flex;
   gap: 3px;
@@ -736,14 +731,11 @@ kbd {
   color: #fff;
   letter-spacing: -0.2px;
 }
-.receipt-rank {
+.receipt-status {
   margin-top: 6px;
   font-size: 15px;
   font-weight: 900;
-  color: var(--cyan);
-}
-.receipt-rank.rank-1 {
-  color: var(--gold);
+  color: #ffe27a;
 }
 .receipt-time {
   font-size: 12px;
@@ -1118,6 +1110,43 @@ kbd {
   word-break: keep-all;
 }
 
+/* ── 지도 출처 표기 ── */
+body.fp .map-credit {
+  display: none;
+}
+.map-credit {
+  position: fixed;
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: calc(var(--safe-b) + 182px);
+  z-index: 15;
+  pointer-events: none;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.1px;
+  color: rgba(220, 232, 250, 0.72);
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.85);
+  white-space: nowrap;
+}
+.map-credit-inline {
+  display: inline-block;
+  margin-top: 4px;
+  font-size: 9.5px;
+  color: rgba(200, 216, 240, 0.62);
+}
+@media (orientation: landscape) and (max-height: 560px) {
+  .map-credit {
+    bottom: calc(var(--safe-b) + 62px);
+    font-size: 8px;
+  }
+}
+@media (min-width: 900px) and (min-height: 560px) {
+  .map-credit {
+    bottom: calc(var(--safe-b) + 92px);
+    font-size: 9.5px;
+  }
+}
+
 /* ═════════════════ 가로 모드 (폰) ═════════════════ */
 @media (orientation: landscape) and (max-height: 560px) {
   #chips {
@@ -1270,7 +1299,7 @@ kbd {
     font-size: 14px;
   }
   #presetBar {
-    top: calc(var(--safe-t) + 120px);
+    top: calc(var(--safe-t) + 84px);
     left: calc(var(--safe-l) + 14px);
   }
   .preset-bar button {

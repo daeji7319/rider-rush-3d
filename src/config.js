@@ -1,30 +1,5 @@
-// ── 도시 격자 상수 ──────────────────────────────────────────────
-export const GRID = 7; // 교차로 개수 (한 축)
-export const BLOCKS = GRID - 1; // 6 × 6 블록
-export const PITCH = 70; // 교차로 간격 (m)
-export const ROAD_HALF = 8; // 도로 반폭 (왕복 4차선, 폭 16m)
-export const HALF = (GRID - 1) / 2; // 3
-export const WORLD_HALF = HALF * PITCH + ROAD_HALF; // 218
-export const BLOCK_HALF = PITCH / 2 - ROAD_HALF; // 27
-export const SIDEWALK = 4.5;
-export const LANE_IN = 1.95;
-export const LANE_OUT = 5.65;
-export const LANES = [LANE_IN, LANE_OUT];
-export const STOP_LINE = 11.5; // 교차로 중심에서 정지선까지
-export const CROSSWALK = [8.7, 11.2];
-
-export const nodeX = (ix) => (ix - HALF) * PITCH;
-export const nodeZ = (iz) => (iz - HALF) * PITCH;
-export const blockX = (bx) => (bx - HALF + 0.5) * PITCH;
-export const blockZ = (bz) => (bz - HALF + 0.5) * PITCH;
-
-// 측면(0:+x, 1:+z, 2:-x, 3:-z)의 바깥 방향 단위벡터
-export const SIDE_DIRS = [
-  { x: 1, z: 0 },
-  { x: 0, z: 1 },
-  { x: -1, z: 0 },
-  { x: 0, z: -1 },
-];
+// ── 월드 경계(로컬 미터 좌표: x=동, z=남) ──────────────────────
+// 실제 경계는 src/data/jinju-map.json 의 meta.rect 를 사용
 
 // ── 시간대 · 날씨 프리셋 ─────────────────────────────────────────
 export const PRESET_ORDER = ['rain', 'day', 'dusk', 'night'];
@@ -217,7 +192,7 @@ export const PRESETS = {
 };
 
 // ── 탈것 6종 ─────────────────────────────────────────────────────
-// top: 최고속도(m/s), accel: 출발 가속(m/s²), turn: 저속 선회(rad/s), maxLean: 최대 기울기(rad)
+// top: 최고속도(m/s), accel: 출발 가속(m/s²), turn: 저속 선회(rad/s), brake: 제동 감속(m/s²), maxLean: 최대 기울기(rad)
 // energy: drain(최대 출력 시 %/s), cost(1% 충전/주유 비용 ₩), label
 export const VEHICLES = [
   {
@@ -225,12 +200,13 @@ export const VEHICLES = [
     name: '픽시 자전거',
     tag: '기본',
     price: 0,
-    top: 9.8,
-    accel: 4.4,
-    turn: 2.75,
-    maxLean: 0.24,
+    top: 12.1,
+    accel: 12.0,
+    turn: 3.05,
+    brake: 22,
+    maxLean: 0.26,
     energy: { label: '다리', drain: 0, cost: 0 },
-    desc: '가볍고 회전이 빠름 · 35km/h · 유지비 0원',
+    desc: '가볍고 날렵한 출발 · 44km/h · 유지비 0원',
     color: 0xffd60a,
   },
   {
@@ -238,12 +214,13 @@ export const VEHICLES = [
     name: '전기 자전거',
     tag: '전동',
     price: 45000,
-    top: 12.9,
-    accel: 5.4,
-    turn: 2.35,
-    maxLean: 0.3,
+    top: 15.4,
+    accel: 12.8,
+    turn: 2.7,
+    brake: 24,
+    maxLean: 0.32,
     energy: { label: '배터리', drain: 0.55, cost: 26 },
-    desc: '조용한 모터 가속 · 46km/h · 충전비 저렴',
+    desc: '전동 모터의 빠른 출발 · 55km/h · 충전비 저렴',
     color: 0x3ddc84,
   },
   {
@@ -251,12 +228,13 @@ export const VEHICLES = [
     name: '슈퍼 커브 110',
     tag: '클래식',
     price: 120000,
-    top: 19.5,
-    accel: 5.2,
-    turn: 1.95,
-    maxLean: 0.42,
+    top: 21.3,
+    accel: 13.5,
+    turn: 2.3,
+    brake: 25,
+    maxLean: 0.44,
     energy: { label: '연료', drain: 0.38, cost: 96 },
-    desc: '가성비 원동기 · 70km/h · 연비 좋음',
+    desc: '가성비 원동기 · 77km/h · 연비 좋음',
     color: 0xff7a1a,
   },
   {
@@ -264,12 +242,13 @@ export const VEHICLES = [
     name: 'PCX 125',
     tag: '스쿠터',
     price: 220000,
-    top: 25.2,
-    accel: 6.0,
-    turn: 1.75,
+    top: 26.8,
+    accel: 14.5,
+    turn: 2.05,
+    brake: 27,
     maxLean: 0.5,
     energy: { label: '연료', drain: 0.32, cost: 140 },
-    desc: '동네 배달의 국민 스쿠터 · 91km/h',
+    desc: '동네 배달의 국민 스쿠터 · 96km/h',
     color: 0xe23b3b,
   },
   {
@@ -277,12 +256,13 @@ export const VEHICLES = [
     name: 'NMAX 155',
     tag: '맥시',
     price: 380000,
-    top: 30.0,
-    accel: 6.6,
-    turn: 1.58,
+    top: 32.4,
+    accel: 15.5,
+    turn: 1.85,
+    brake: 29,
     maxLean: 0.52,
     energy: { label: '연료', drain: 0.34, cost: 176 },
-    desc: '빠른 맥시스쿠터 · 108km/h · 안정적인 고속',
+    desc: '빠른 맥시스쿠터 · 116km/h · 안정적인 고속',
     color: 0x4a7dfc,
   },
   {
@@ -290,12 +270,13 @@ export const VEHICLES = [
     name: '슈퍼스포츠 600',
     tag: '최고급',
     price: 650000,
-    top: 40.0,
-    accel: 12.0,
-    turn: 1.4,
+    top: 47.0,
+    accel: 22.0,
+    turn: 1.65,
+    brake: 33,
     maxLean: 0.62,
     energy: { label: '연료', drain: 0.62, cost: 232 },
-    desc: '폭발적인 가속 · 144km/h · 배달의 끝판왕',
+    desc: '폭발적인 가속 · 169km/h · 배달의 끝판왕',
     color: 0x9b5cff,
   },
 ];
@@ -366,15 +347,6 @@ export const DROP_NAMES = [
   '청담 랜드마크', '논현 아크로', '신사 디오빌', '서초 트라팰리스', '반포 푸르지오', '도곡 타워팰리스',
 ];
 
-// AI 경쟁 라이더 5명 (헬멧·자켓·배달통 색)
-export const RIVALS = [
-  { name: '번개준', helmet: 0x16c9b4, jacket: 0x0d3a3a, box: 0x14b8a6, accent: 0xff5d5d },
-  { name: '강남고수', helmet: 0xe83e8c, jacket: 0x4a1030, box: 0xec4899, accent: 0xffd60a },
-  { name: '퀵실버', helmet: 0x8b5cf6, jacket: 0x241a4a, box: 0x7c3aed, accent: 0xc4b5fd },
-  { name: '배달대장', helmet: 0xff8a1f, jacket: 0x4a2a08, box: 0xf97316, accent: 0x111827 },
-  { name: '오토바이왕', helmet: 0x3b82f6, jacket: 0x10264a, box: 0x2563eb, accent: 0xf8fafc },
-];
-
 export const PLAYER_PALETTE = {
   helmet: 0xffd60a,
   jacket: 0x1e2536,
@@ -387,8 +359,6 @@ export const DEFAULT_SAVE = {
   balance: 0,
   rating: 5.0,
   deliveries: 0,
-  wins: 0,
-  bestRank: 99,
   bestFastest: 0,
   owned: [0],
   vehicle: 0,

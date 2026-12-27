@@ -426,29 +426,90 @@ export function makeEnvEquirect(preset) {
   return tex;
 }
 
-// ── AI 라이더 이름표 ───────────────────────────────────────────────
-export function makeNameTagTex(name, colorHex) {
-  const { c, g } = makeCanvas(256, 72);
-  const col = '#' + colorHex.toString(16).padStart(6, '0');
-  g.fillStyle = 'rgba(8,12,22,0.82)';
-  const r = 20;
-  g.beginPath();
-  g.moveTo(r, 4);
-  g.arcTo(252, 4, 252, 68, r);
-  g.arcTo(252, 68, 4, 68, r);
-  g.arcTo(4, 68, 4, 4, r);
-  g.arcTo(4, 4, 252, 4, r);
-  g.closePath();
-  g.fill();
-  g.strokeStyle = col;
-  g.lineWidth = 5;
-  g.stroke();
-  g.fillStyle = '#ffffff';
-  g.font = `800 38px ${KFONT}`;
-  g.textAlign = 'center';
-  g.textBaseline = 'middle';
-  g.fillText(name, 128, 39);
-  return canvasTexture(c);
+// ── 실제 POI 이름 간판 아틀라스 (8열, 256×64 셀) ──────────────────
+export function makePoiSignAtlas(names) {
+  const CELL_W = 256;
+  const CELL_H = 64;
+  const COLS = 8;
+  const ROWS = Math.max(1, Math.ceil(names.length / COLS));
+  const { c, g } = makeCanvas(CELL_W * COLS, CELL_H * ROWS);
+  const styles = [
+    { bg: '#0c0d12', fg: '#ffffff' },
+    { bg: '#f4f4ef', fg: '#131313' },
+    { bg: '#1c4fd8', fg: '#ffffff' },
+    { bg: '#dc222c', fg: '#ffffff' },
+    { bg: '#0e9a4c', fg: '#ffffff' },
+    { bg: '#ffd400', fg: '#161616' },
+    { bg: '#ff7a00', fg: '#1b0d00' },
+    { bg: '#ff3d8b', fg: '#ffffff' },
+    { bg: '#6b2bd9', fg: '#ffffff' },
+    { bg: '#00b8c8', fg: '#04222a' },
+    { bg: '#f6f3ea', fg: '#d81f26' },
+    { bg: '#101623', fg: '#ffd400' },
+  ];
+  g.fillStyle = '#101418';
+  g.fillRect(0, 0, CELL_W * COLS, CELL_H * ROWS);
+  const cells = [];
+  names.forEach((text, i) => {
+    const col = i % COLS;
+    const row = Math.floor(i / COLS);
+    const x = col * CELL_W;
+    const y = row * CELL_H;
+    const st = styles[(i * 5 + Math.floor(i / 3)) % styles.length];
+    g.fillStyle = st.bg;
+    g.fillRect(x, y, CELL_W, CELL_H);
+    g.strokeStyle = 'rgba(255,255,255,0.22)';
+    g.lineWidth = 3;
+    g.strokeRect(x + 3, y + 3, CELL_W - 6, CELL_H - 6);
+    let size = 42;
+    g.textBaseline = 'middle';
+    g.textAlign = 'center';
+    do {
+      g.font = `900 ${size}px ${KFONT}`;
+      if (g.measureText(text).width <= CELL_W - 22) break;
+      size -= 2;
+    } while (size > 15);
+    g.fillStyle = st.fg;
+    g.fillText(text, x + CELL_W / 2, y + CELL_H / 2 + 2);
+    cells.push({
+      u0: col / COLS,
+      v1: 1 - row / ROWS,
+      u1: (col + 1) / COLS,
+      v0: 1 - (row + 1) / ROWS,
+      bg: st.bg,
+      fg: st.fg,
+      text,
+    });
+  });
+  const tex = canvasTexture(c, { aniso: 8 });
+  return { tex, cells };
+}
+
+// ── 잔잔한 수면 물결 텍스처 (타일) ────────────────────────────────
+export function makeWaterTex(size = 256) {
+  const { c, g } = makeCanvas(size, size);
+  const rnd = mulberry32(2468);
+  g.fillStyle = '#b9c6da';
+  g.fillRect(0, 0, size, size);
+  const img = g.getImageData(0, 0, size, size);
+  const d = img.data;
+  const TAU = Math.PI * 2;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const u = x / size, v = y / size;
+      const w1 = Math.sin(TAU * (v * 6 + Math.sin(TAU * u * 2) * 0.16));
+      const w2 = Math.sin(TAU * (v * 14 + Math.sin(TAU * u * 3 + 1.3) * 0.1));
+      const w3 = Math.sin(TAU * (u * 5 + v * 2));
+      const v0 = 168 + w1 * 30 + w2 * 14 + w3 * 10 + (rnd() - 0.5) * 14;
+      const i = (y * size + x) * 4;
+      d[i] = Math.max(0, Math.min(255, v0 * 0.7));
+      d[i + 1] = Math.max(0, Math.min(255, v0 * 0.86));
+      d[i + 2] = Math.max(0, Math.min(255, v0 * 1.04));
+      d[i + 3] = 255;
+    }
+  }
+  g.putImageData(img, 0, 0);
+  return canvasTexture(c, { wrap: true, aniso: 4 });
 }
 
 export { KFONT };

@@ -4,7 +4,7 @@ import { buildWorld } from './world.js';
 import { createTraffic } from './traffic.js';
 import { createPlayer } from './player.js';
 import { createGame } from './game.js';
-import { drawMinimap } from './nav.js';
+import { createNav } from './nav.js';
 import { GameAudio } from './audio.js';
 import { PRESET_ORDER } from './config.js';
 
@@ -57,18 +57,33 @@ async function boot() {
   const camera = new THREE.PerspectiveCamera(62, window.innerWidth / Math.max(1, window.innerHeight), 0.1, 2300);
   camera.position.set(3.6, 4.2, 150);
 
-  setLoader('도시를 건설하는 중…');
+  setLoader('진주 실제 지도를 불러오는 중…');
+  await nextFrame();
+  let mapData;
+  try {
+    const res = await fetch('./src/data/jinju-map.json');
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    mapData = await res.json();
+  } catch (err) {
+    showFatal('지도 데이터를 불러오지 못했습니다: ' + (err && err.message ? err.message : err));
+    return;
+  }
+  const nav = createNav(mapData);
+  const st0 = mapData.meta.start;
+  camera.position.set(st0.x - Math.sin(st0.heading) * 5, 4.2, st0.z - Math.cos(st0.heading) * 5);
+
+  setLoader('진주 도시를 건설하는 중…');
   await nextFrame();
 
-  const world = buildWorld(scene, renderer);
-  setLoader('차량과 라이더를 배치하는 중…');
+  const world = buildWorld(scene, renderer, mapData, nav);
+  setLoader('차량을 배치하는 중…');
   await nextFrame();
 
-  const traffic = createTraffic(scene, world);
+  const traffic = createTraffic(scene, world, nav);
   const phoneCanvas = $('phoneCanvas');
-  const player = createPlayer(scene, world, traffic, traffic.mats, phoneCanvas);
+  const player = createPlayer(scene, world, traffic, traffic.mats, phoneCanvas, nav);
   const audio = new GameAudio();
-  const game = createGame({ player, traffic, world, audio });
+  const game = createGame({ player, traffic, world, audio, nav });
 
   // ── 입력 ───────────────────────────────────────────────────────
   const input = { steer: 0, throttle: 0, brake: 0 };
@@ -180,6 +195,7 @@ async function boot() {
     if (l) l.textContent = cam.mode === 'third' ? '3인칭' : '1인칭';
     if (b) b.classList.toggle('first', cam.mode === 'first');
     if (hud) hud.classList.toggle('fp', cam.mode === 'first');
+    document.body.classList.toggle('fp', cam.mode === 'first');
   }
   function toggleCamera() {
     if (game.phase === 'title') return;
@@ -222,7 +238,7 @@ async function boot() {
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.setTransform(phoneDpr, 0, 0, phoneDpr, 0, 0);
     const st = game.getNavState();
-    drawMinimap(ctx, r.width, r.height, st);
+    nav.drawMinimap(ctx, r.width, r.height, st);
     if (player.phoneTex) player.phoneTex.needsUpdate = true;
   }
 
@@ -260,10 +276,10 @@ async function boot() {
     const fx = Math.sin(s.heading),
       fz = Math.cos(s.heading);
     if (cam.mode === 'third') {
-      const dist = 5.2 + Math.min(2.4, s.speed * 0.06);
+      const dist = 5.2 + Math.min(3.0, s.speed * 0.065);
       const tx = s.x - fx * dist;
       const tz = s.z - fz * dist;
-      const ty = 2.55 + Math.min(0.9, s.speed * 0.016);
+      const ty = 2.55 + Math.min(1.0, s.speed * 0.02);
       if (!cam.init) {
         cam.pos.set(tx, ty, tz);
         cam.fov = 62;
@@ -281,7 +297,7 @@ async function boot() {
       camera.up.set(0, 1, 0);
       camera.lookAt(s.x + fx * 8, 1.35, s.z + fz * 8);
       camera.rotateZ(-s.lean * 0.22);
-      const targetFov = 60 + Math.min(1, ratio) * 18 + clamp(ratio - 1, 0, 0.3) * 22;
+      const targetFov = 60 + Math.min(1, ratio) * 14 + Math.min(s.speed, 50) * 0.22 + clamp(ratio - 1, 0, 0.3) * 18;
       cam.fov = damp(cam.fov, targetFov, 4, dt);
     } else {
       const eye = player.model ? player.model.eye : { y: 1.6, z: 0.05 };
@@ -296,7 +312,7 @@ async function boot() {
       camera.up.set(0, 1, 0);
       camera.lookAt(px + fx * 14, py - 0.45, pz + fz * 14);
       camera.rotateZ(-s.lean * 0.75);
-      const targetFov = 72 + Math.min(1, ratio) * 12;
+      const targetFov = 72 + Math.min(1, ratio) * 10 + Math.min(s.speed, 50) * 0.12;
       cam.fov = damp(cam.fov, targetFov, 4, dt);
       cam.init = false;
     }
@@ -306,12 +322,27 @@ async function boot() {
     }
   }
 
+  // 타이틀: 영천강 교량(또는 최장 간선도로) 위를 미끄러지듯 주행
+  const flyEdge = (() => {
+    let best = null;
+    for (const e of nav.edges) {
+      if (e.bridge && (!best || e.len > best.len)) best = e;
+    }
+    return best || nav.edges.reduce((a, b) => (b.len > a.len ? b : a));
+  })();
+  const flyLane = Math.min(flyEdge.w * 0.25, 2.6);
   function updateFlythrough(t) {
-    const z = 172 - ((t * 17) % 344);
-    const x = 3.6 + Math.sin(t * 0.32) * 1.2;
-    camera.position.set(x, 4.25 + Math.sin(t * 0.55) * 0.16, z);
+    const speed = 12;
+    const oneWay = Math.max(6, flyEdge.len / speed);
+    const u = (t % (oneWay * 2)) / oneWay;
+    const k = u < 1 ? u : 2 - u;
+    const s = clamp(k * flyEdge.len, 0, flyEdge.len - 0.5);
+    const p = nav.sampleEdge(flyEdge.i, s, 1);
+    const ahead = nav.sampleEdge(flyEdge.i, Math.min(s + 14, flyEdge.len), 1);
+    const rx = -p.dz, rz = p.dx;
+    camera.position.set(p.x + rx * flyLane, 4.25 + Math.sin(t * 0.55) * 0.16, p.z + rz * flyLane);
     camera.up.set(0, 1, 0);
-    camera.lookAt(x - 1.6, 2.3, z - 46);
+    camera.lookAt(ahead.x + rx * flyLane, 2.3, ahead.z + rz * flyLane);
     camera.rotateZ(Math.sin(t * 0.3) * 0.02);
     if (Math.abs(camera.fov - 62) > 0.05) {
       camera.fov = 62;
@@ -380,7 +411,8 @@ async function boot() {
   await new Promise((r) => requestAnimationFrame(r));
   renderer.render(scene, camera);
   $('loader').classList.add('hidden');
-  window.__riderRush = { game, player, traffic, world, renderer, scene, camera, audio, input, THREE };
+  window.__riderRush = { game, player, traffic, world, renderer, scene, camera, audio, input, THREE, nav };
+  window.__riderRush.mapData = mapData;
   window.__riderRushReady = true;
   last = performance.now();
   requestAnimationFrame(loop);
