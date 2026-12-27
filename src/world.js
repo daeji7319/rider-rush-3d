@@ -682,9 +682,13 @@ export function buildWorld(scene, renderer, map, nav) {
     if (signPois.length >= 160) break;
   }
   const poiAtlas = makePoiSignAtlas(signPois.map((p) => p.name));
+  const shopCell = new Map();
+  signPois.forEach((p, i) => { if (p.fx !== undefined) shopCell.set(p.id, i); });
   const usedSign = new Set();
   signPois.forEach((p, i) => {
     const cell = poiAtlas.cells[i];
+    // 픽업 상점은 인도 위 전용 3D 매장 입면과 큰 간판을 따로 가지므로 건물 벽면 간판은 생략
+    if (p.fx !== undefined) return;
     const hit = nearestBuilding(p.px, p.pz, 75);
     if (!hit) return;
     const b = hit.b;
@@ -730,6 +734,143 @@ export function buildWorld(scene, renderer, map, nav) {
       bladeBatch.addWall({ x: bx + tan.x * 0.05, y: 4.1, z: bz + tan.z * 0.05 }, tan, 1.05, 5.2, vcell, 0xffffff);
       bladeBatch.addWall({ x: bx - tan.x * 0.05, y: 4.1, z: bz - tan.z * 0.05 }, { x: -tan.x, z: -tan.z }, 1.05, 5.2, vcell, 0xffffff);
     }
+  }
+
+  // ── 픽업 상점: 도로변 인도 위 실제 3D 매장 입면 ──────────────────
+  // 유리 진열창 + 스트라이프 차양 + 가게 이름이 크게 박힌 간판 + 입구 앞 픽업 존
+  const shopBodyBatch = new GeoBatch();
+  const shopAwningBatch = new GeoBatch();
+  const shopPadBatch = new QuadBatch();
+  const SHOP_H = 4.2;
+  const SHOP_D = 0.6;
+  const AWNING_SETS = [
+    [0xe23b3b, 0xf8f5ee], [0x1f9d55, 0xf8f5ee], [0x2563eb, 0xf8f5ee],
+    [0xf08a1c, 0xfff4d6], [0xd81b60, 0xf8f5ee], [0x0e7490, 0xfdf6df],
+  ];
+  const BODY_COLS = {
+    food: [0xf2e3cc, 0xecd8b6, 0xdfc7a2, 0xf6ead8],
+    mart: [0xdbe8f4, 0xcfe0ee, 0xe6f0f7, 0xd5e6d8],
+  };
+  const V3 = (x, y, z) => [x, y, z];
+  function shopQuad(batch, p00, p10, p11, p01, n, col) {
+    batch.quad(p00, p10, p11, p01, n, n, n, n, [0, 0], [1, 0], [1, 1], [0, 1], col);
+  }
+  map.shops.forEach((s) => {
+    if (s.fx === undefined) return;
+    const nx = s.nx, nz = s.nz;
+    const tx = -nz, tz = nx;
+    const ox = -nx, oz = -nz; // 가게 → 도로 쪽(간판이 바라보는 방향)
+    const w = s.w, hw2 = w / 2;
+    const fx = s.fx, fz = s.fz;
+    const sr = mulberry32((s.id + 1) * 7919 + 17);
+    const bodyPalette = BODY_COLS[s.kind] || BODY_COLS.food;
+    const bodyCol = new THREE.Color(bodyPalette[Math.floor(sr() * bodyPalette.length)]);
+    const roofCol = bodyCol.clone().multiplyScalar(0.62);
+    const nRoad = V3(ox, 0, oz);
+    // 입면 상자(앞면 + 양옆 + 지붕)
+    const FLb = V3(fx - tx * hw2, 0, fz - tz * hw2);
+    const FRb = V3(fx + tx * hw2, 0, fz + tz * hw2);
+    const FRt = V3(fx + tx * hw2, SHOP_H, fz + tz * hw2);
+    const FLt = V3(fx - tx * hw2, SHOP_H, fz - tz * hw2);
+    shopQuad(shopBodyBatch, FLb, FRb, FRt, FLt, nRoad, bodyCol);
+    const BLb = V3(FLb[0] + nx * SHOP_D, 0, FLb[2] + nz * SHOP_D);
+    const BRb = V3(FRb[0] + nx * SHOP_D, 0, FRb[2] + nz * SHOP_D);
+    const BRt = V3(FRt[0] + nx * SHOP_D, SHOP_H, FRt[2] + nz * SHOP_D);
+    const BLt = V3(FLt[0] + nx * SHOP_D, SHOP_H, FLt[2] + nz * SHOP_D);
+    shopQuad(shopBodyBatch, BLb, FLb, FLt, BLt, V3(-tx, 0, -tz), bodyCol.clone().multiplyScalar(0.86));
+    shopQuad(shopBodyBatch, FRb, BRb, BRt, FRt, V3(tx, 0, tz), bodyCol.clone().multiplyScalar(0.86));
+    shopQuad(shopBodyBatch, FLt, FRt, BRt, BLt, [0, 1, 0], roofCol);
+    // 유리 진열창 (매장 내부가 빛나는 쇼케이스)
+    const sc = storeAtlas.cells[Math.floor(sr() * storeAtlas.cells.length)];
+    storeBatch.addWall({ x: fx + ox * 0.05, y: 1.32, z: fz + oz * 0.05 }, { x: ox, z: oz }, w - 0.5, 1.86, sc, 0xffffff);
+    // 가게 이름 간판
+    const cell = poiAtlas.cells[shopCell.get(s.id)];
+    if (cell) {
+      signBatch.addWall({ x: fx + ox * 0.1, y: 3.42, z: fz + oz * 0.1 }, { x: ox, z: oz }, w - 0.36, 1.22, cell, 0xffffff, 1);
+    }
+    // 스트라이프 차양 (벽면 → 도로 쪽으로 살짝 기울어 나옴)
+    const [cA, cB] = AWNING_SETS[Math.floor(sr() * AWNING_SETS.length)];
+    const colA = new THREE.Color(cA), colB = new THREE.Color(cB);
+    const aW = w + 0.24;
+    const N = Math.max(6, Math.round(aW / 0.62));
+    const sw = aW / N;
+    const yIn = 2.72, yOut = 2.42, proj = 1.12, valH = 0.24;
+    for (let i = 0; i < N; i++) {
+      const a0 = -aW / 2 + i * sw, a1 = a0 + sw;
+      const c = i % 2 ? colB : colA;
+      const iL = V3(fx + tx * a0 + nx * 0.04, yIn, fz + tz * a0 + nz * 0.04);
+      const iR = V3(fx + tx * a1 + nx * 0.04, yIn, fz + tz * a1 + nz * 0.04);
+      const oL = V3(fx + tx * a0 + ox * proj, yOut, fz + tz * a0 + oz * proj);
+      const oR = V3(fx + tx * a1 + ox * proj, yOut, fz + tz * a1 + oz * proj);
+      shopQuad(shopAwningBatch, oL, oR, iR, iL, [0, 1, 0], c);
+      const vL = V3(oL[0], yOut - valH, oL[2]);
+      const vR = V3(oR[0], yOut - valH, oR[2]);
+      shopQuad(shopAwningBatch, vL, vR, oR, oL, nRoad, c);
+    }
+    // 입구 앞 인도 픽업 존 마커 (노란 패드)
+    const padHalf = Math.max(1.4, hw2 - 0.55);
+    const py = 0.058;
+    const pA = V3(fx + ox * 1.2 - tx * padHalf, py, fz + oz * 1.2 - tz * padHalf);
+    const pB = V3(fx + ox * 1.2 + tx * padHalf, py, fz + oz * 1.2 + tz * padHalf);
+    const pC = V3(fx + ox * 0.14 + tx * padHalf, py, fz + oz * 0.14 + tz * padHalf);
+    const pD = V3(fx + ox * 0.14 - tx * padHalf, py, fz + oz * 0.14 - tz * padHalf);
+    shopPadBatch.addCorners(pA, pB, pC, pD, 0xffc81f, 1);
+    const inHalf = padHalf - 0.28;
+    const qA = V3(fx + ox * 1.02 - tx * inHalf, py + 0.002, fz + oz * 1.02 - tz * inHalf);
+    const qB = V3(fx + ox * 1.02 + tx * inHalf, py + 0.002, fz + oz * 1.02 + tz * inHalf);
+    const qC = V3(fx + ox * 0.34 + tx * inHalf, py + 0.002, fz + oz * 0.34 + tz * inHalf);
+    const qD = V3(fx + ox * 0.34 - tx * inHalf, py + 0.002, fz + oz * 0.34 - tz * inHalf);
+    shopPadBatch.addCorners(qA, qB, qC, qD, 0x3a2c08, 1);
+    // 충돌 상자 (건물과 동일한 폴리곤 콜라이더)
+    const poly = [
+      [FLb[0], FLb[2]],
+      [FRb[0], FRb[2]],
+      [BRb[0], BRb[2]],
+      [BLb[0], BLb[2]],
+    ];
+    let area2 = 0;
+    for (let i = 0; i < 4; i++) {
+      const p = poly[i], q = poly[(i + 1) % 4];
+      area2 += p[0] * q[1] - q[0] * p[1];
+    }
+    const sgn = area2 > 0 ? 1 : -1;
+    const bEdges = [];
+    let perim = 0, minX = 1e9, maxX = -1e9, minZ = 1e9, maxZ = -1e9;
+    for (let i = 0; i < 4; i++) {
+      const p = poly[i], q = poly[(i + 1) % 4];
+      const dx = q[0] - p[0], dz = q[1] - p[1];
+      const L = Math.hypot(dx, dz) || 0.01;
+      bEdges.push({ i, p, q, L, nx: (sgn * dz) / L, nz: (-sgn * dx) / L, cum: perim });
+      perim += L;
+      minX = Math.min(minX, p[0]); maxX = Math.max(maxX, p[0]);
+      minZ = Math.min(minZ, p[1]); maxZ = Math.max(maxZ, p[1]);
+    }
+    colliders.push({
+      id: 'shop-' + s.id, poly, edges: bEdges,
+      bbox: [minX, maxX, minZ, maxZ],
+      cx: (minX + maxX) / 2, cz: (minZ + maxZ) / 2, rad: Math.hypot(maxX - minX, maxZ - minZ) / 2,
+      h: SHOP_H,
+    });
+  });
+  let shopBodyMat = null, shopAwningMat = null, shopPadMat = null;
+  if (!shopBodyBatch.empty) {
+    shopBodyMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.72, metalness: 0.05, side: THREE.DoubleSide, envMapIntensity: 0.9 });
+    const m = new THREE.Mesh(shopBodyBatch.build(), shopBodyMat);
+    m.castShadow = true;
+    m.renderOrder = 1;
+    group.add(m);
+  }
+  if (!shopAwningBatch.empty) {
+    shopAwningMat = new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide, fog: true });
+    const m = new THREE.Mesh(shopAwningBatch.build(), shopAwningMat);
+    m.renderOrder = 5;
+    group.add(m);
+  }
+  if (shopPadBatch.count) {
+    shopPadMat = new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.95, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 });
+    const m = new THREE.Mesh(shopPadBatch.build(false), shopPadMat);
+    m.renderOrder = 4;
+    group.add(m);
   }
 
   const signMat = new THREE.MeshBasicMaterial({ map: poiAtlas.tex, vertexColors: true, fog: true });
@@ -1039,7 +1180,8 @@ export function buildWorld(scene, renderer, map, nav) {
   function pedPos(p, out) {
     const e = edges[p.e];
     const smp = nav.sampleEdge(p.e, p.s, 1);
-    const off = (e.w / 2 + 1.7) * p.side;
+    // 상점 입면(hw+1.35) 앞 인도 띠(커브~상점 앞)를 걷도록 오프셋을 좁힘
+    const off = (e.w / 2 + 0.72) * p.side;
     out.x = smp.x + -smp.dz * off;
     out.z = smp.z + smp.dx * off;
     out.dx = smp.dx * p.dir;
@@ -1109,10 +1251,10 @@ export function buildWorld(scene, renderer, map, nav) {
   })();
 
   // ── 목적지 비콘 ────────────────────────────────────────────────
-  function makeBeacon(color) {
+  function makeBeacon(color, gemY = 4.4) {
     const g = new THREE.Group();
     const beam = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.45, 0.95, 28, 10, 1, true),
+      new THREE.CylinderGeometry(0.45, 0.95, gemY + 24, 10, 1, true),
       new THREE.MeshBasicMaterial({
         color,
         transparent: true,
@@ -1124,9 +1266,9 @@ export function buildWorld(scene, renderer, map, nav) {
         fog: false,
       })
     );
-    beam.position.y = 14;
+    beam.position.y = (gemY + 24) / 2;
     const gem = new THREE.Mesh(new THREE.OctahedronGeometry(0.6), new THREE.MeshBasicMaterial({ color, toneMapped: false }));
-    gem.position.y = 4.4;
+    gem.position.y = gemY;
     const ring = new THREE.Mesh(
       new THREE.RingGeometry(2.3, 2.95, 28),
       new THREE.MeshBasicMaterial({
@@ -1159,12 +1301,12 @@ export function buildWorld(scene, renderer, map, nav) {
     glowDisc.position.y = 0.07;
     g.add(beam, gem, ring, glowDisc);
     g.visible = false;
-    g.userData = { gem, ring };
+    g.userData = { gem, ring, gemY };
     group.add(g);
     return g;
   }
-  const pickupBeacon = makeBeacon(0xffb020);
-  const dropBeacon = makeBeacon(0x2ee68a);
+  const pickupBeacon = makeBeacon(0xffb020, 6.2);
+  const dropBeacon = makeBeacon(0x2ee68a, 4.4);
 
   // ── 건물 충돌 (원 vs 건물 폴리곤) ──────────────────────────────
   const CELL = 28;
@@ -1357,13 +1499,13 @@ export function buildWorld(scene, renderer, map, nav) {
     for (const b of [pickupBeacon, dropBeacon]) {
       if (!b.visible) continue;
       b.userData.gem.rotation.y = t * 2.2;
-      b.userData.gem.position.y = 4.4 + Math.sin(t * 3) * 0.25;
+      b.userData.gem.position.y = b.userData.gemY + Math.sin(t * 3) * 0.25;
       const s = 1 + Math.sin(t * 4.5) * 0.22;
       b.userData.ring.scale.set(s, s, 1);
     }
   }
 
-  const shops = map.shops.map((p) => ({ id: p.id, name: p.name, kind: p.kind, x: p.x, z: p.z, px: p.px, pz: p.pz }));
+  const shops = map.shops.map((p) => ({ ...p }));
   const drops = map.drops.map((p) => ({ id: p.id, name: p.name, kind: p.kind, x: p.x, z: p.z, px: p.px, pz: p.pz }));
 
   return {
