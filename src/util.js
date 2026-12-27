@@ -191,6 +191,91 @@ export class QuadBatch {
   }
 }
 
+// ── 도로 차선 규격 (도로 폭/일방통행 기준 — 실제 한국 도로 표시 체계) ──────
+//  · 왕복 4차로 이상(≥11.5m): 중앙 황색 복선 + 방향별 백색 파선 차선 구분선 + 양쪽 백색 실선 가장자리선
+//  · 왕복 2차로(8.5~11.5m): 중앙 황색 실선 + 양쪽 백색 실선 가장자리선
+//  · 이면도로(<8.5m):        얇은 황색 점선 중앙선 + 얇은 백색 가장자리선
+//  · 일방통행: 황색 중앙선 없이 백색 파선 차로 구분선(+가장자리선). 2차로(중형)·3차로(대로)·1차로(골목)
+// off(offset) 값은 진행 방향(a→b) 기준 오른쪽이 +, 왼쪽이 -.
+export function laneSpec(w, oneway = false) {
+  const half = w / 2;
+  const wide = w >= 8.5;
+  const edgeW = wide ? 0.15 : 0.10;
+  const edgeOff = half - (wide ? 0.42 : 0.30);
+  const inner = edgeOff - edgeW / 2; // 가장자리선 안쪽 끝 = 차로로 쓸 수 있는 폭의 경계
+  const S = (o) => ({ off: o, dash: 3.0, gap: 5.0, w: 0.13, mul: 0.86 });
+
+  if (oneway) {
+    if (w >= 11.5) {
+      // 일방통행 3차로 (구분선 ±inner/3, 차로 중심 0·±2inner/3)
+      const div = inner / 3;
+      const lanes = [(div + inner) / 2, 0, -(div + inner) / 2];
+      return {
+        kind: 'oneway3', half, edgeOff, edgeW, edgeMul: 0.92, center: 'none',
+        dividers: [S(div), S(-div)],
+        laneCenter: lanes[0], laneCenters: lanes, arrowLanes: lanes,
+        arrowW: 1.0, arrowL: 3.0,
+        stopOff: 0, stopW: inner * 2 - 0.3,
+      };
+    }
+    if (wide) {
+      // 일방통행 2차로 (가운데 백색 파선)
+      const laneCenter = inner / 2;
+      return {
+        kind: 'oneway2', half, edgeOff, edgeW, edgeMul: 0.92, center: 'none',
+        dividers: [S(0)],
+        laneCenter, laneCenters: [laneCenter, -laneCenter], arrowLanes: [laneCenter, -laneCenter],
+        arrowW: 1.05, arrowL: 3.1,
+        stopOff: 0, stopW: inner * 2 - 0.3,
+      };
+    }
+    // 일방통행 골목: 차로 구분선 없이 가장자리선만
+    const laneCenter = inner / 2;
+    return {
+      kind: 'alley', half, edgeOff, edgeW, edgeMul: 0.74, center: 'none',
+      dividers: [],
+      laneCenter, laneCenters: [laneCenter], arrowLanes: [laneCenter],
+      arrowW: 0.85, arrowL: 2.5,
+      stopOff: 0, stopW: inner * 2 - 0.2,
+    };
+  }
+
+  if (w >= 11.5) {
+    // 왕복 4차로: 중앙 황색 복선 + 양방향 백색 파선 + 백색 실선 가장자리
+    const laneW = (inner - 0.26) / 2;
+    const divOff = 0.26 + laneW;
+    const laneOuter = inner - laneW / 2;
+    const laneInner = 0.26 + laneW / 2;
+    return {
+      kind: 'major4', half, edgeOff, edgeW, edgeMul: 0.95, center: 'double', centerW: 0.12, centerOff: 0.15,
+      dividers: [S(divOff), S(-divOff)],
+      laneCenter: laneOuter, laneCenters: [laneOuter, laneInner], arrowLanes: [laneOuter, laneInner],
+      arrowW: 1.05, arrowL: 3.1,
+      stopOff: (0.22 + inner) / 2, stopW: inner - 0.22,
+    };
+  }
+  if (wide) {
+    // 왕복 2차로: 중앙 황색 실선 + 양쪽 백색 실선 가장자리
+    const laneCenter = (0.07 + inner) / 2;
+    return {
+      kind: 'two', half, edgeOff, edgeW, edgeMul: 0.92, center: 'single', centerW: 0.14,
+      dividers: [],
+      laneCenter, laneCenters: [laneCenter], arrowLanes: [laneCenter],
+      arrowW: 1.05, arrowL: 3.1,
+      stopOff: (0.22 + inner) / 2, stopW: inner - 0.22,
+    };
+  }
+  // 이면도로: 얇은 황색 점선 중앙선 + 얇은 백색 가장자리선
+  const laneCenter = (0.05 + inner) / 2;
+  return {
+    kind: 'alley', half, edgeOff, edgeW, edgeMul: 0.72, center: 'thinDash', centerW: 0.10, centerDash: 1.5, centerGap: 2.6, centerMul: 0.72,
+    dividers: [],
+    laneCenter, laneCenters: [laneCenter], arrowLanes: [laneCenter],
+    arrowW: 0.85, arrowL: 2.5,
+    stopOff: (0.2 + inner) / 2, stopW: inner - 0.2,
+  };
+}
+
 // 방향(정수 0..3) 유틸: 0:+x, 1:+z, 2:-x, 3:-z
 export const DIRS = [
   { x: 1, z: 0 },

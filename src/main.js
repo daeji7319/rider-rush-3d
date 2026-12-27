@@ -356,7 +356,7 @@ async function boot() {
     }
     return best || nav.edges.reduce((a, b) => (b.len > a.len ? b : a));
   })();
-  const flyLane = Math.min(flyEdge.w * 0.25, 2.6);
+  const flyLane = flyEdge.lane.laneCenter;
   function updateFlythrough(t) {
     const speed = 12;
     const oneWay = Math.max(6, flyEdge.len / speed);

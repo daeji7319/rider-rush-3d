@@ -260,6 +260,76 @@ function addRailRibbon(batch, pts, offset, y0, y1, color) {
   }
 }
 
+// ── 차선 페인트 헬퍼 (폴리라인 [x,z] 기준) ──────────────────────
+function polyLenCum(poly) {
+  const cum = [0];
+  for (let i = 1; i < poly.length; i++) cum.push(cum[i - 1] + Math.hypot(poly[i][0] - poly[i - 1][0], poly[i][1] - poly[i - 1][1]));
+  return cum;
+}
+// 폴리라인 누적길이 [s0, s1] 구간 잘라내기 (양끝 보간)
+function polySlice(poly, cum, s0, s1) {
+  const L = cum[cum.length - 1];
+  s0 = clamp(s0, 0, L);
+  s1 = clamp(s1, 0, L);
+  if (s1 - s0 < 0.05) return [];
+  const at = (s) => {
+    let lo = 0, hi = cum.length - 1;
+    while (hi - lo > 1) {
+      const m = (lo + hi) >> 1;
+      if (cum[m] <= s) lo = m;
+      else hi = m;
+    }
+    const t = (s - cum[lo]) / Math.max(1e-6, cum[hi] - cum[lo]);
+    return [poly[lo][0] + (poly[hi][0] - poly[lo][0]) * t, poly[lo][1] + (poly[hi][1] - poly[lo][1]) * t];
+  };
+  const out = [at(s0)];
+  for (let i = 1; i < poly.length - 1; i++) if (cum[i] > s0 + 0.03 && cum[i] < s1 - 0.03) out.push(poly[i]);
+  out.push(at(s1));
+  return out;
+}
+// 폴리라인을 따라 일정 폭의 띠를 QuadBatch에 추가 (윗면 법선 +Y)
+function paintRibbon(batch, poly, width, y, mul = 1) {
+  const n = poly.length;
+  if (n < 2) return;
+  const half = width / 2;
+  const left = offsetPolyline(poly, half); // offsetPolyline: + = 진행 방향 왼쪽
+  const right = offsetPolyline(poly, -half);
+  for (let i = 0; i < n - 1; i++) {
+    const r0 = right[i], l0 = left[i], l1 = left[i + 1], r1 = right[i + 1];
+    // addCorners 는 (p00,p11,p10) 순으로 삼각형을 만들어 윗면이 앞면이 되도록 (오른쪽→왼쪽) 순서로 넘김
+    batch.addCorners([r0[0], y, r0[1]], [l0[0], y, l0[1]], [l1[0], y, l1[1]], [r1[0], y, r1[1]], 0xffffff, mul);
+  }
+}
+// 실선: 중심선에서 lat 만큼 오른쪽(+)/왼쪽(-)으로 띄워 그림
+function paintSolid(batch, poly, lat, width, y, mul = 1) {
+  paintRibbon(batch, lat ? offsetPolyline(poly, -lat) : poly, width, y, mul);
+}
+// 파선(점선): 폴리라인 누적길이를 따라 dash/gap 반복
+function paintDashed(batch, poly, cum, lat, width, dash, gap, y, mul = 1, phase = 0) {
+  const L = cum[cum.length - 1];
+  for (let s = phase; s < L - 0.4; s += dash + gap) {
+    const e = Math.min(L, s + dash);
+    const sub = polySlice(poly, cum, s, e);
+    if (sub.length < 2) continue;
+    paintRibbon(batch, lat ? offsetPolyline(sub, -lat) : sub, width, y, mul);
+  }
+}
+// 폴리라인 위 s 지점의 위치·진행 방향(아틀라스 쿼드 회전용)과 우측 법선
+function polySampleAt(poly, cum, s) {
+  s = clamp(s, 0, cum[cum.length - 1]);
+  let lo = 0, hi = cum.length - 1;
+  while (hi - lo > 1) {
+    const m = (lo + hi) >> 1;
+    if (cum[m] <= s) lo = m;
+    else hi = m;
+  }
+  const a = poly[lo], b = poly[hi];
+  const t = (s - cum[lo]) / Math.max(1e-6, cum[hi] - cum[lo]);
+  const dx = b[0] - a[0], dz = b[1] - a[1];
+  const l = Math.hypot(dx, dz) || 1;
+  return { x: a[0] + dx * t, z: a[1] + dz * t, h: Math.atan2(dx, dz), rx: -dz / l, rz: dx / l };
+}
+
 function shapeGeoFromPoly(poly, y, uvScale = 14) {
   const shape = new THREE.Shape();
   shape.moveTo(poly[0][0], -poly[0][1]);
@@ -676,33 +746,98 @@ export function buildWorld(scene, renderer, map, nav) {
     }
   }
 
-  // ── 도로 표시선 (중앙선·정지선·횡단보도·노면 디테일) ─────────────
+  // ── 도로 표시선 (차선·중앙선·정지선·횡단보도·노면 디테일) ─────────────
   const whiteBatch = new QuadBatch();
   const yellowBatch = new QuadBatch();
   const detailBatch = new QuadBatch();
   const roadMarkAtlas = makeRoadMarkAtlas();
-  const MY = 0.07;
-  for (const e of edges) {
-    if (e.cls !== 'secondary' && e.cls !== 'tertiary') continue;
+  const LINE_Y = 0.068; // 차선 페인트
+  const DETAIL_Y = 0.077; // 화살표·속도 숫자 (차선 위에 읽히도록)
+  const MAN_Y = 0.058; // 맨홀 뚜껑 (차선 아래)
+
+  // nav.edges 에 부착된 차선 규격(e.lane)·진짜 일방통행 여부(e.oneWay) 사용
+  const isOneWay = (e) => !!e.oneWay;
+  const specOf = (e) => e.lane;
+  const signalByNode = new Map(nav.signals.map((s) => [s.n, s]));
+
+  // 교차로·정지선 앞에서 차선이 끊겨야 하는 거리 (구간 양 끝)
+  const edgeTrim = (e, atStart) => {
+    const node = atStart ? e.a : e.b;
+    const sig = signalByNode.get(node);
+    if (sig) return Math.min(e.len * 0.45, sig.r + 1.55); // 정지선 바깥 + 여유
+    const list = nav.adj[node];
+    if (!list || list.length <= 2) return 0; // 막다른 길·같은 도로의 굽이·경계 끝 → 트림 없음
     const pts = e.pts;
-    for (let k = 0; k < pts.length - 1; k++) {
-      const ax = pts[k][0], az = pts[k][1];
-      const bx = pts[k + 1][0], bz = pts[k + 1][1];
-      const L = Math.hypot(bx - ax, bz - az);
-      if (L < 2) continue;
-      const h = Math.atan2(bx - ax, bz - az);
-      for (let d = 1.5; d < L; d += 6.5) {
-        const cx = ax + (bx - ax) * (d / L);
-        const cz = az + (bz - az) * (d / L);
-        yellowBatch.add(cx, cz, 0.16, 2.6, MY, h);
+    let dx, dz;
+    if (atStart) {
+      dx = pts[1][0] - pts[0][0]; dz = pts[1][1] - pts[0][1];
+    } else {
+      const n = pts.length;
+      dx = pts[n - 2][0] - pts[n - 1][0]; dz = pts[n - 2][1] - pts[n - 1][1];
+    }
+    const dl = Math.hypot(dx, dz) || 1;
+    dx /= dl; dz /= dl;
+    let trim = 0;
+    for (const a of list) {
+      if (a.e === e.i) continue;
+      const e2 = edges[a.e];
+      const p2 = e2.pts;
+      let ex, ez;
+      if (a.dir === 1) {
+        ex = p2[1][0] - p2[0][0]; ez = p2[1][1] - p2[0][1];
+      } else {
+        const n2 = p2.length;
+        ex = p2[n2 - 2][0] - p2[n2 - 1][0]; ez = p2[n2 - 2][1] - p2[n2 - 1][1];
       }
+      const l2 = Math.hypot(ex, ez) || 1;
+      const cosA = Math.abs((dx * ex + dz * ez) / l2);
+      const sinA = Math.sqrt(Math.max(0, 1 - cosA * cosA));
+      if (sinA < 0.3) continue; // 일직선으로 이어지는 같은 도로 → 끊지 않음
+      const t = (e2.w / 2 + 0.55) / sinA; // 건너가는 도로의 차로 폭만큼 물러남
+      if (t > trim) trim = t;
+    }
+    return Math.min(trim, e.len * 0.46);
+  };
+  const trimA = edges.map((e) => edgeTrim(e, true));
+  const trimB = edges.map((e) => edgeTrim(e, false));
+  const arrowStations = edges.map(() => []);
+
+  // ① 차선 페인트 — 도로 폭/등급별 체계
+  for (const e of edges) {
+    const spec = specOf(e);
+    const d0 = trimA[e.i], d1 = e.len - trimB[e.i];
+    if (d1 - d0 < 1.8) continue;
+    const poly = nav.edgePolyBetween(e, d0, d1);
+    if (poly.length < 2) continue;
+    const cum = polyLenCum(poly);
+    const L = cum[cum.length - 1];
+    // 양쪽 가장자리 백색 실선
+    paintSolid(whiteBatch, poly, spec.edgeOff, spec.edgeW, LINE_Y, spec.edgeMul);
+    paintSolid(whiteBatch, poly, -spec.edgeOff, spec.edgeW, LINE_Y, spec.edgeMul);
+    // 중앙선
+    if (spec.center === 'double') {
+      paintSolid(yellowBatch, poly, spec.centerOff, spec.centerW, LINE_Y, 1);
+      paintSolid(yellowBatch, poly, -spec.centerOff, spec.centerW, LINE_Y, 1);
+    } else if (spec.center === 'single') {
+      paintSolid(yellowBatch, poly, 0, spec.centerW, LINE_Y, 1);
+    } else if (spec.center === 'thinDash' && L >= 5) {
+      paintDashed(yellowBatch, poly, cum, 0, spec.centerW, spec.centerDash, spec.centerGap, LINE_Y, spec.centerMul);
+    }
+    // 차선 구분 백색 파선
+    if (L >= 4) {
+      for (const dv of spec.dividers) paintDashed(whiteBatch, poly, cum, dv.off, dv.w, dv.dash, dv.gap, LINE_Y, dv.mul);
     }
   }
-  // 신호등 교차로 정지선·횡단보도·진입 화살표
+
+  // ② 신호등 교차로 정지선·횡단보도·진입 화살표
+  const cellA = roadMarkAtlas.cells[3];
   for (const sig of nav.signals) {
     const seenDir = [];
     for (const a of nav.adj[sig.n]) {
       const e = edges[a.e];
+      const spec = specOf(e);
+      const ow = isOneWay(e);
+      if (ow && a.dir === 1) continue; // 일방통행 도로의 출구 쪽엔 진입 정지선이 없음
       // 이 교차로로 들어오는 진행 방향
       const out = nav.edgePolyBetween(e, a.dir === 1 ? 0 : e.len, a.dir === 1 ? Math.min(6, e.len) : Math.max(0, e.len - 6));
       let dx = out[out.length - 1][0] - out[0][0], dz = out[out.length - 1][1] - out[0][1];
@@ -710,31 +845,35 @@ export function buildWorld(scene, renderer, map, nav) {
       dx /= dl; dz /= dl;
       // 들어오는 방향은 노드 쪽으로 가는 방향
       const tx = -dx, tz = -dz;
-      const key = Math.round(Math.atan2(tx, tz) * 4);
       if (seenDir.some((v) => Math.abs(Math.atan2(Math.sin(v - Math.atan2(tx, tz)), Math.cos(v - Math.atan2(tx, tz)))) < 0.5)) continue;
       seenDir.push(Math.atan2(tx, tz));
       const h = Math.atan2(tx, tz);
       const rx = -tz, rz = tx; // 진행 방향 오른쪽
       const stopD = sig.r + 1.1;
       const sx = sig.x - tx * stopD, sz = sig.z - tz * stopD;
-      // 정지선 (우측 차로 절반)
-      whiteBatch.add(sx + rx * (e.w * 0.25), sz + rz * (e.w * 0.25), e.w * 0.46, 0.5, MY + 0.002, h);
+      // 정지선: 진입 방향 차로 전체(왕복 4차로면 2차로 폭, 일방통행이면 전 폭)
+      whiteBatch.add(sx + rx * spec.stopOff, sz + rz * spec.stopOff, spec.stopW, 0.5, LINE_Y, h, 0xffffff, [0, 0, 1, 1], 0.95);
       // 횡단보도 (진행 방향과 나란한 줄무늬)
       const cwD = sig.r - 1.8;
       const cx0 = sig.x - tx * cwD, cz0 = sig.z - tz * cwD;
       const nStripe = Math.max(4, Math.floor((e.w - 0.8) / 1.15));
       for (let k = 0; k < nStripe; k++) {
         const off = -e.w / 2 + 0.9 + ((e.w - 1.8) * k) / Math.max(1, nStripe - 1);
-        whiteBatch.add(cx0 + rx * off, cz0 + rz * off, 0.55, 2.9, MY + 0.002, h);
+        whiteBatch.add(cx0 + rx * off, cz0 + rz * off, 0.55, 2.9, LINE_Y, h, 0xffffff, [0, 0, 1, 1], 0.95);
       }
-      // 진입 차로 직진 화살표
+      // 진입 차로 직진 화살표 — 각 차로 한가운데
       const ad = stopD + 15;
-      const ax0 = sig.x - tx * ad + rx * (e.w * 0.25), az0 = sig.z - tz * ad + rz * (e.w * 0.25);
-      const cellA = roadMarkAtlas.cells[3];
-      detailBatch.add(ax0, az0, 1.05, 3.1, 0.058, h, 0xffffff, [cellA.u0, cellA.v0, cellA.u1, cellA.v1]);
+      const farTrim = a.dir === 1 ? trimB[e.i] : trimA[e.i];
+      if (e.len - farTrim >= ad + 2.6) {
+        for (const lc of spec.arrowLanes) {
+          const ax0 = sig.x - tx * ad + rx * lc, az0 = sig.z - tz * ad + rz * lc;
+          detailBatch.add(ax0, az0, spec.arrowW, spec.arrowL, DETAIL_Y, h, 0xffffff, [cellA.u0, cellA.v0, cellA.u1, cellA.v1]);
+        }
+        arrowStations[e.i].push(a.dir === 1 ? ad : e.len - ad);
+      }
     }
   }
-  // 맨홀 뚜껑 · 속도 표시(30/50) — 주요 도로변 노면 디테일
+  // ③ 맨홀 뚜껑 · 속도 표시(30/50) — 차선 한가운데 정렬, 교차로·화살표 자리 회피
   {
     const r2 = mulberry32(5150);
     const cellMan = roadMarkAtlas.cells[0];
@@ -742,48 +881,47 @@ export function buildWorld(scene, renderer, map, nav) {
     const cell50 = roadMarkAtlas.cells[2];
     for (const e of edges) {
       if (e.len < 26) continue;
-      const cls = e.cls;
-      const isMajor = cls === 'secondary' || cls === 'tertiary' || cls === 'secondary_link' || cls === 'tertiary_link';
-      const isMinor = cls === 'residential' || cls === 'unclassified' || cls === 'living_street';
-      if (!isMajor && !isMinor) continue;
+      const spec = specOf(e);
+      const ow = isOneWay(e);
+      const isMinor = e.cls === 'residential' || e.cls === 'unclassified' || e.cls === 'living_street';
+      const isAlley = spec.kind === 'alley';
+      const d0 = trimA[e.i], d1 = e.len - trimB[e.i];
+      if (d1 - d0 < 14) continue;
+      const poly = nav.edgePolyBetween(e, d0, d1);
+      if (poly.length < 2) continue;
+      const cum = polyLenCum(poly);
+      const total = cum[cum.length - 1];
+      const nearArrow = (sAbs) => arrowStations[e.i].some((st) => Math.abs(sAbs - st) < 4.6);
       // 맨홀
-      let acc = 14 + r2() * 22;
-      let off = 34 + r2() * 26;
-      let next = acc;
-      for (let k = 0; k < e.pts.length - 1; k++) {
-        const ax = e.pts[k][0], az = e.pts[k][1], bx = e.pts[k + 1][0], bz = e.pts[k + 1][1];
-        const L = Math.hypot(bx - ax, bz - az);
-        if (L < 0.5) continue;
-        while (next <= acc + L) {
-          const t = (next - acc) / L;
-          const cx = ax + (bx - ax) * t, cz = az + (bz - az) * t;
-          const h = Math.atan2(bx - ax, bz - az);
-          const lat = (r2() < 0.5 ? -1 : 1) * e.w * (0.14 + r2() * 0.2);
-          detailBatch.add(cx - Math.cos(h) * lat, cz + Math.sin(h) * lat, 0.92, 0.92, 0.056, r2() * 3.1, 0xffffff, [cellMan.u0, cellMan.v0, cellMan.u1, cellMan.v1]);
-          next += off;
-          off = 38 + r2() * 34;
+      let nextM = 14 + r2() * 22;
+      let stepM = 36 + r2() * 30;
+      while (nextM < total - 2) {
+        if (!nearArrow(d0 + nextM)) {
+          const p = polySampleAt(poly, cum, nextM);
+          const latMax = Math.max(0.5, spec.edgeOff - 0.45);
+          const lat = (r2() < 0.5 ? -1 : 1) * (0.55 + r2() * (latMax - 0.55));
+          detailBatch.add(p.x + p.rx * lat, p.z + p.rz * lat, 0.92, 0.92, MAN_Y, r2() * 3.1, 0xffffff, [cellMan.u0, cellMan.v0, cellMan.u1, cellMan.v1]);
         }
-        acc += L;
+        nextM += stepM;
+        stepM = 38 + r2() * 34;
       }
-      // 속도 표시
-      let acc2 = 20 + r2() * 30;
-      const step = isMajor ? 105 : 90;
-      let next2 = acc2;
-      for (let k = 0; k < e.pts.length - 1; k++) {
-        const ax = e.pts[k][0], az = e.pts[k][1], bx = e.pts[k + 1][0], bz = e.pts[k + 1][1];
-        const L = Math.hypot(bx - ax, bz - az);
-        if (L < 0.5) continue;
-        while (next2 <= acc2 + L) {
-          const t = (next2 - acc2) / L;
-          const cx = ax + (bx - ax) * t, cz = az + (bz - az) * t;
-          const h = Math.atan2(bx - ax, bz - az);
-          const rx = Math.cos(h), rz = -Math.sin(h);
-          const cell = isMajor ? cell50 : cell30;
-          const lat = e.w * 0.24;
-          detailBatch.add(cx + rx * lat, cz + rz * lat, 1.35, 2.7, 0.058, h, 0xffffff, [cell.u0, cell.v0, cell.u1, cell.v1]);
-          next2 += step + r2() * 40;
+      // 속도 표시 — 진행 방향 가장 바깥 차로 한가운데 (+ 왕복 넓은 도로는 반대 방향 차로에도)
+      //  QuadBatch 의 로컬 +x 는 진행 방향에서 바라본 왼쪽이라, 글자가 좌우 반전되지 않도록 U 를 뒤집는다
+      const cell = isMinor ? cell30 : cell50;
+      const uvTxt = [cell.u1, cell.v0, cell.u0, cell.v1];
+      const tw = isAlley ? 1.05 : 1.35, tl = isAlley ? 2.2 : 2.7;
+      const step = isAlley ? 88 : 100;
+      let nextS = 22 + r2() * 26;
+      while (nextS < total - 4) {
+        if (!nearArrow(d0 + nextS)) {
+          const p = polySampleAt(poly, cum, nextS);
+          detailBatch.add(p.x + p.rx * spec.laneCenter, p.z + p.rz * spec.laneCenter, tw, tl, DETAIL_Y, p.h, 0xffffff, uvTxt);
+          if (!ow && !isAlley) {
+            // 반대 방향 차로 (진행 방향이 반대라 180° 회전)
+            detailBatch.add(p.x - p.rx * spec.laneCenter, p.z - p.rz * spec.laneCenter, tw, tl, DETAIL_Y, p.h + Math.PI, 0xffffff, uvTxt);
+          }
         }
-        acc2 += L;
+        nextS += step + r2() * 38;
       }
     }
   }

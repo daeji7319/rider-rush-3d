@@ -1,4 +1,4 @@
-import { clamp, angleDiff } from './util.js';
+import { clamp, angleDiff, laneSpec } from './util.js';
 
 // ── 신호 주기 (축 A 초록 → A 노랑 → 전체 빨강 → 축 B 초록 → B 노랑 → 전체 빨강) ──
 const CYC = { aG: 9.5, aY: 2.2, all1: 0.7, bG: 9.5, bY: 2.2, all2: 0.7 };
@@ -67,6 +67,16 @@ export function createNav(map) {
       rad: Math.hypot(maxX - minX, maxZ - minZ) / 2,
     };
   });
+  // ── 차선 규격 부착 (도로 폭 + 진짜 일방통행 여부) ────────────────
+  {
+    const key = (e) => e.a + '>' + e.b;
+    const owSet = new Set(edges.filter((e) => e.oneway).map(key));
+    for (const e of edges) {
+      // 반대 방향 일방통행 도로가 같은 자리에 겹쳐 왕복으로 쓰이는 구간은 왕복 취급
+      e.oneWay = !!e.oneway && !owSet.has(e.b + '>' + e.a);
+      e.lane = laneSpec(e.w, e.oneWay);
+    }
+  }
   const adj = nodes.map(() => []);
   for (const e of edges) {
     adj[e.a].push({ e: e.i, to: e.b, dir: 1, len: e.len });

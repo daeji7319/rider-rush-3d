@@ -224,7 +224,7 @@ export function createTraffic(scene, world, nav) {
         const mesh = makeCarMesh(type, color);
         group.add(mesh.group);
         const maxSpeed = type === 'truck' ? 8.6 + rnd() * 1.4 : type === 'taxi' ? 11.0 + rnd() * 2.0 : 9.4 + rnd() * 2.4;
-        const lane = Math.max(2.0, Math.min(e.w * 0.24, 2.9));
+        const lane = e.lane.laneCenter; // 차선 한가운데 (도로 폭·일방통행 규격)
         const rx = -smp.dz, rz = smp.dx;
         cars.push({
           type,
@@ -332,6 +332,7 @@ export function createTraffic(scene, world, nav) {
           c.dir = next.dir;
           const ne = edges[c.edge];
           c.s = Math.min(carry, ne.len - 0.1);
+          c.lane = ne.lane.laneCenter;
         } else {
           // 막다른길: 같은 도로에서 유턴
           c.s = clamp(e.len - carry, 0.1, e.len - 0.1);
