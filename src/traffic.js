@@ -307,13 +307,15 @@ export function createTraffic(scene, world, nav) {
         const gap = ahead - (c.L / 2 + o.L / 2 + 2.2);
         if (gap < 14) lim = Math.min(lim, Math.max(0, gap * 1.0));
       }
-      // 플레이어
+      // 플레이어 (정지·서행 중에도 안전하게 서행 정지하도록 제동거리 기반 감속)
       if (playerPos) {
         const dx = playerPos.x - c.pos.x, dz = playerPos.z - c.pos.z;
         const ahead = dx * c.pos.fx + dz * c.pos.fz;
         const side = Math.abs(dx * -c.pos.fz + dz * c.pos.fx);
-        if (ahead > 0 && ahead < 15 && side < 2.1) {
-          lim = Math.min(lim, Math.max(0, (ahead - c.L / 2 - 3.0) * 1.0));
+        if (ahead > 0 && ahead < 24 && side < 2.2) {
+          const gap = ahead - c.L / 2 - 2.8;
+          const stopLim = gap <= 0.4 ? 0 : Math.sqrt(2 * 9 * (gap - 0.4));
+          lim = Math.min(lim, stopLim);
         }
       }
       if (c.speed < lim) c.speed = Math.min(lim, c.speed + 4.8 * dt);
