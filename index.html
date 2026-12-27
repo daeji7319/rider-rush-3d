@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#050912" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="description" content="비 오는 강남을 달리는 3D 배달 레이싱 — 라이더 러쉬" />
+  <title>라이더 러쉬 — 3D 배달 레이싱</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b1224'/%3E%3Ccircle cx='32' cy='30' r='17' fill='%23ffd60a'/%3E%3Crect x='22' y='28' width='20' height='7' rx='3' fill='%23101218'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <canvas id="gl" aria-label="라이더 러쉬 3D 화면"></canvas>
+
+  <!-- ══════════ HUD ══════════ -->
+  <div id="hud" class="hud hidden">
+    <div id="chips">
+      <div class="chip" id="chipBalance">₩0</div>
+      <div class="chip chip-star" id="chipRating">★ 5.00</div>
+      <div class="chip chip-rank hidden" id="chipRank">1위 / 6명</div>
+    </div>
+
+    <div id="presetBar" class="preset-bar" role="group" aria-label="시간대 날씨">
+      <button type="button" data-preset="rain" class="active">밤비</button>
+      <button type="button" data-preset="day">한낮</button>
+      <button type="button" data-preset="dusk">노을</button>
+      <button type="button" data-preset="night">심야</button>
+    </div>
+
+    <div id="utils">
+      <button id="btnCam" class="ubtn" type="button" aria-label="시점 전환">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7h12v10H3z"/><path d="M15 11l6-3v8l-6-3"/></svg>
+        <span class="ulabel" id="camBtnLabel">3인칭</span>
+      </button>
+      <button id="btnHorn" class="ubtn" type="button" aria-label="경적">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10v4h3l5 4V6l-5 4H4z"/><path d="M16 9c1.6 1.7 1.6 4.3 0 6"/><path d="M19 6.5c2.8 3 2.8 8 0 11"/></svg>
+        <span class="ulabel">경적</span>
+      </button>
+      <button id="btnGarage" class="ubtn" type="button" aria-label="차고 상점">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 8h14l-1 12H6L5 8z"/><path d="M9 8a3 3 0 0 1 6 0"/></svg>
+        <span class="ulabel">차고</span>
+      </button>
+      <button id="btnMute" class="ubtn" type="button" aria-label="소리 켜기/끄기">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10v4h3l5 4V6l-5 4H4z"/><path class="wave" d="M16 9c1.6 1.7 1.6 4.3 0 6"/><path class="mute-slash" d="M16 9l5 6M21 9l-5 6"/></svg>
+        <span class="ulabel">소리</span>
+      </button>
+    </div>
+
+    <div id="phone" class="phone" aria-label="폰 내비게이션">
+      <div class="phone-notch"></div>
+      <canvas id="phoneCanvas"></canvas>
+      <div class="phone-top">
+        <span id="phoneTurnIcon" class="turn-ic none">↑</span>
+        <span id="phoneTurnText">대기</span>
+      </div>
+      <div class="phone-bottom">
+        <span id="phoneDist">--</span>
+        <span id="phoneTarget">배차 대기</span>
+      </div>
+    </div>
+
+    <div id="offer" class="offer hidden" role="dialog" aria-label="배차 요청">
+      <div class="offer-head">
+        <span class="offer-badge">배차 요청</span>
+        <span id="offerTimer" class="offer-timer">15초</span>
+      </div>
+      <div class="offer-route">
+        <div class="offer-row"><i class="dot dot-shop"></i><span id="offerShop">가게</span></div>
+        <div class="offer-row"><i class="dot dot-drop"></i><span id="offerAddr">배달지</span></div>
+      </div>
+      <div class="offer-meta">
+        <span id="offerDist" class="offer-dist">픽업 0m · 배달 0m</span>
+        <span id="offerFee" class="offer-fee">₩0</span>
+      </div>
+      <div id="offerTags" class="offer-tags"></div>
+      <div class="offer-bar"><div id="offerBarFill" class="offer-bar-fill"></div></div>
+      <div class="offer-actions">
+        <button id="btnDecline" class="btn-decline" type="button">거절</button>
+        <button id="btnAccept" class="btn-accept" type="button">수락 <kbd>E</kbd></button>
+      </div>
+    </div>
+
+    <div id="toasts" class="toasts" aria-live="polite"></div>
+
+    <div id="speedo" class="speedo">
+      <div class="spd-main"><span id="speedVal">0</span><span class="spd-unit">km/h</span></div>
+      <div class="spd-sub">
+        <span id="vehName">픽시 자전거</span>
+        <div class="energy" id="energyWrap"><div id="energyFill" class="energy-fill e-free"></div></div>
+      </div>
+    </div>
+
+    <div id="controls">
+      <div class="steer">
+        <button id="steerL" class="ctl steer-btn" type="button" aria-label="좌회전">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M15 4l-7 8 7 8"/></svg>
+        </button>
+        <button id="steerR" class="ctl steer-btn" type="button" aria-label="우회전">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 4l7 8-7 8"/></svg>
+        </button>
+      </div>
+      <div class="pedals">
+        <button id="btnBrake" class="ctl brake-btn" type="button">브레이크</button>
+        <button id="btnGas" class="ctl gas-btn" type="button">가속</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ══════════ 정산서 ══════════ -->
+  <div id="receipt" class="modal hidden" role="dialog" aria-label="정산서">
+    <div class="modal-card receipt-card">
+      <div class="modal-title">정산서</div>
+      <div id="receiptRank" class="receipt-rank">1위</div>
+      <div id="receiptTime" class="receipt-time"></div>
+      <div id="receiptRows" class="receipt-rows"></div>
+      <div class="rtotal"><span>총 정산</span><span id="receiptTotal" class="rtotal-val pos">+₩0</span></div>
+      <div id="receiptStars" class="receipt-stars">고객 별점 ★ 5.00</div>
+      <button id="btnNext" class="btn-primary" type="button">다음 배차 받기</button>
+    </div>
+  </div>
+
+  <!-- ══════════ 차고 · 상점 ══════════ -->
+  <div id="garage" class="modal hidden" role="dialog" aria-label="차고 상점">
+    <div class="modal-card garage-card">
+      <div class="garage-head">
+        <div class="garage-head-l">
+          <div class="modal-title">차고 · 탈것 상점</div>
+          <div id="garageStats" class="garage-stats"></div>
+        </div>
+        <div class="garage-head-r">
+          <div id="garageBalance" class="garage-balance">보유 ₩0</div>
+          <button id="btnGarageClose" class="btn-ghost" type="button">닫기</button>
+        </div>
+      </div>
+      <div id="garageList" class="garage-list"></div>
+    </div>
+  </div>
+
+  <!-- ══════════ 시작 화면 ══════════ -->
+  <div id="start" class="start">
+    <div class="start-inner">
+      <div class="start-brand">
+        <div class="start-en">RIDER RUSH · 3D DELIVERY RACING</div>
+        <h1 class="start-title">라이더 러쉬</h1>
+        <div class="start-sub">비 오는 강남, 먼저 배달하면 이긴다</div>
+      </div>
+      <div class="start-card">
+        <div class="start-row"><span>현재 탈것</span><b id="startVehicle">픽시 자전거</b></div>
+        <div class="start-row"><span>보유 잔액</span><b id="startBalance">₩0</b></div>
+        <div class="start-row"><span>기록</span><b id="startRecord">첫 배달을 기다리는 중</b></div>
+      </div>
+      <button id="btnStart" class="btn-start" type="button">배달 시작 ▶</button>
+      <div class="start-hint">왼손 조향 · 오른손 가속/브레이크 · 폰 내비를 따라가세요<br />데스크톱: WASD/방향키 · C 시점 · H 경적 · E 수락 · G 차고</div>
+    </div>
+  </div>
+
+  <!-- ══════════ 로딩 · 오류 ══════════ -->
+  <div id="loader" class="overlay">
+    <div class="loader-spin"></div>
+    <div id="loaderMsg">도시를 불러오는 중…</div>
+  </div>
+  <div id="fatal" class="overlay hidden">
+    <div class="fatal-box">
+      <div class="fatal-title">실행할 수 없습니다</div>
+      <div id="fatalMsg"></div>
+      <button id="btnRetry" class="btn-primary" type="button">다시 시도</button>
+    </div>
+  </div>
+
+  <script>
+    window.__showFatal = function (msg) {
+      var f = document.getElementById('fatal');
+      var m = document.getElementById('fatalMsg');
+      var l = document.getElementById('loader');
+      if (m) m.textContent = msg;
+      if (f) f.classList.remove('hidden');
+      if (l) l.classList.add('hidden');
+    };
+    window.addEventListener('error', function (e) {
+      if (!window.__riderRushReady && e && e.message) window.__showFatal('게임을 불러오는 중 오류: ' + e.message);
+    });
+    window.addEventListener('unhandledrejection', function (e) {
+      if (!window.__riderRushReady) window.__showFatal('게임을 불러오는 중 오류: ' + ((e.reason && e.reason.message) || e.reason || ''));
+    });
+  </script>
+  <script type="module">
+    import('./src/main.js').catch(function (err) {
+      console.error(err);
+      window.__showFatal(
+        '게임을 불러오지 못했습니다: ' + (err && err.message ? err.message : err) +
+        ' — 네트워크 연결을 확인한 뒤 다시 시도해 주세요.'
+      );
+    });
+  </script>
+</body>
+</html>

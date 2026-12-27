@@ -1,0 +1,394 @@
+import THREE from './three.js';
+import { clamp, damp } from './util.js';
+import { buildWorld } from './world.js';
+import { createTraffic } from './traffic.js';
+import { createPlayer } from './player.js';
+import { createGame } from './game.js';
+import { drawMinimap } from './nav.js';
+import { GameAudio } from './audio.js';
+import { PRESET_ORDER } from './config.js';
+
+const $ = (id) => document.getElementById(id);
+const nextFrame = () => new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
+
+function showFatal(msg) {
+  const f = $('fatal');
+  const m = $('fatalMsg');
+  if (m) m.textContent = msg;
+  if (f) f.classList.remove('hidden');
+}
+
+window.__showFatal = showFatal;
+
+async function boot() {
+  const loaderMsg = $('loaderMsg');
+  const setLoader = (t) => {
+    if (loaderMsg) loaderMsg.textContent = t;
+  };
+
+  const canvas = $('gl');
+  const isCoarse = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
+  let renderer;
+  try {
+    renderer = new THREE.WebGLRenderer({
+      canvas,
+      antialias: true,
+      alpha: false,
+      stencil: false,
+      powerPreference: 'high-performance',
+      failIfMajorPerformanceCaveat: false,
+    });
+    if (!renderer.getContext()) throw new Error('no-webgl-context');
+  } catch (err) {
+    showFatal('이 브라우저에서 WebGL을 시작할 수 없습니다. Safari 또는 Chrome 최신 버전으로 열어 주세요.');
+    return;
+  }
+  const basePR = Math.min(window.devicePixelRatio || 1, 2);
+  let pixelRatio = basePR;
+  renderer.setPixelRatio(pixelRatio);
+  renderer.setSize(window.innerWidth, window.innerHeight, false);
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.15;
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(62, window.innerWidth / Math.max(1, window.innerHeight), 0.1, 2300);
+  camera.position.set(3.6, 4.2, 150);
+
+  setLoader('도시를 건설하는 중…');
+  await nextFrame();
+
+  const world = buildWorld(scene, renderer);
+  setLoader('차량과 라이더를 배치하는 중…');
+  await nextFrame();
+
+  const traffic = createTraffic(scene, world);
+  const phoneCanvas = $('phoneCanvas');
+  const player = createPlayer(scene, world, traffic, traffic.mats, phoneCanvas);
+  const audio = new GameAudio();
+  const game = createGame({ player, traffic, world, audio });
+
+  // ── 입력 ───────────────────────────────────────────────────────
+  const input = { steer: 0, throttle: 0, brake: 0 };
+  const touch = { left: false, right: false, gas: false, brake: false };
+  const keys = new Set();
+
+  function bindHold(id, onDown, onUp) {
+    const el = $(id);
+    if (!el) return;
+    let activeId = null;
+    const down = (e) => {
+      e.preventDefault();
+      if (activeId !== null) return;
+      activeId = e.pointerId;
+      try {
+        el.setPointerCapture(e.pointerId);
+      } catch (_) {}
+      el.classList.add('down');
+      onDown();
+    };
+    const up = (e) => {
+      if (activeId !== e.pointerId) return;
+      activeId = null;
+      el.classList.remove('down');
+      onUp();
+    };
+    el.addEventListener('pointerdown', down);
+    el.addEventListener('pointerup', up);
+    el.addEventListener('pointercancel', up);
+    el.addEventListener('lostpointercapture', up);
+    el.addEventListener('contextmenu', (e) => e.preventDefault());
+  }
+  bindHold(
+    'steerL',
+    () => (touch.left = true),
+    () => (touch.left = false)
+  );
+  bindHold(
+    'steerR',
+    () => (touch.right = true),
+    () => (touch.right = false)
+  );
+  bindHold(
+    'btnGas',
+    () => (touch.gas = true),
+    () => (touch.gas = false)
+  );
+  bindHold(
+    'btnBrake',
+    () => (touch.brake = true),
+    () => (touch.brake = false)
+  );
+
+  window.addEventListener('keydown', (e) => {
+    if (e.repeat) return;
+    const c = e.code;
+    if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Space'].includes(c)) e.preventDefault();
+    keys.add(c);
+    if (c === 'KeyC') toggleCamera();
+    else if (c === 'KeyH') horn();
+    else if (c === 'KeyE') game.acceptOffer();
+    else if (c === 'KeyM') game.toggleMute();
+    else if (c === 'KeyG') {
+      if (game.phase === 'title') return;
+      if (game.paused && game.phase !== 'receipt') game.closeGarage();
+      else game.openGarage();
+    } else if (c === 'Escape') {
+      if (game.phase === 'receipt') game.nextOrder();
+      else if (game.paused) game.closeGarage();
+    } else if (c === 'Digit1') game.setPreset(PRESET_ORDER[0]);
+    else if (c === 'Digit2') game.setPreset(PRESET_ORDER[1]);
+    else if (c === 'Digit3') game.setPreset(PRESET_ORDER[2]);
+    else if (c === 'Digit4') game.setPreset(PRESET_ORDER[3]);
+  });
+  window.addEventListener('keyup', (e) => keys.delete(e.code));
+  window.addEventListener('blur', () => {
+    keys.clear();
+    touch.left = touch.right = touch.gas = touch.brake = false;
+    document.querySelectorAll('.ctl.down').forEach((b) => b.classList.remove('down'));
+  });
+  document.addEventListener('contextmenu', (e) => {
+    if (game.phase !== 'title') e.preventDefault();
+  });
+
+  function pollInput() {
+    const left = touch.left || keys.has('ArrowLeft') || keys.has('KeyA');
+    const right = touch.right || keys.has('ArrowRight') || keys.has('KeyD');
+    const gas = touch.gas || keys.has('ArrowUp') || keys.has('KeyW');
+    const brake = touch.brake || keys.has('ArrowDown') || keys.has('KeyS') || keys.has('Space');
+    input.steer = (right ? 1 : 0) - (left ? 1 : 0);
+    input.throttle = gas ? 1 : 0;
+    input.brake = brake ? 1 : 0;
+  }
+
+  function horn() {
+    if (game.phase === 'title' || game.paused) return;
+    audio.init();
+    audio.resume();
+    audio.horn();
+  }
+
+  // ── 카메라 ─────────────────────────────────────────────────────
+  const cam = { mode: game.save.camera === 'first' ? 'first' : 'third', pos: new THREE.Vector3(), fov: 62, init: false };
+
+  function setCamButton() {
+    const l = $('camBtnLabel');
+    const b = $('btnCam');
+    const hud = $('hud');
+    if (l) l.textContent = cam.mode === 'third' ? '3인칭' : '1인칭';
+    if (b) b.classList.toggle('first', cam.mode === 'first');
+    if (hud) hud.classList.toggle('fp', cam.mode === 'first');
+  }
+  function toggleCamera() {
+    if (game.phase === 'title') return;
+    cam.mode = cam.mode === 'third' ? 'first' : 'third';
+    game.save.camera = cam.mode;
+    game.persist();
+    player.setFirstPerson(cam.mode === 'first');
+    cam.init = false;
+    setCamButton();
+    audio.click();
+  }
+  $('btnCam').addEventListener('click', (e) => {
+    e.preventDefault();
+    toggleCamera();
+  });
+  $('btnHorn').addEventListener('click', (e) => {
+    e.preventDefault();
+    horn();
+  });
+
+  // ── 미니맵 ─────────────────────────────────────────────────────
+  let phoneDpr = 1;
+  function resizePhone() {
+    const r = phoneCanvas.getBoundingClientRect();
+    if (r.width < 4 || r.height < 4) return;
+    phoneDpr = Math.min(2, window.devicePixelRatio || 1);
+    const w = Math.round(r.width * phoneDpr);
+    const h = Math.round(r.height * phoneDpr);
+    if (phoneCanvas.width !== w || phoneCanvas.height !== h) {
+      phoneCanvas.width = w;
+      phoneCanvas.height = h;
+    }
+  }
+  function drawPhoneMinimap() {
+    const r = phoneCanvas.getBoundingClientRect();
+    if (r.width < 4 || r.height < 4) return;
+    if (phoneCanvas.width !== Math.round(r.width * phoneDpr) || phoneCanvas.height !== Math.round(r.height * phoneDpr)) resizePhone();
+    const ctx = phoneCanvas.getContext('2d');
+    if (!ctx) return;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.setTransform(phoneDpr, 0, 0, phoneDpr, 0, 0);
+    const st = game.getNavState();
+    drawMinimap(ctx, r.width, r.height, st);
+    if (player.phoneTex) player.phoneTex.needsUpdate = true;
+  }
+
+  // ── 리사이즈 ───────────────────────────────────────────────────
+  function onResize() {
+    renderer.setSize(window.innerWidth, window.innerHeight, false);
+    camera.aspect = window.innerWidth / Math.max(1, window.innerHeight);
+    camera.updateProjectionMatrix();
+    resizePhone();
+  }
+  window.addEventListener('resize', onResize);
+  window.addEventListener('orientationchange', () => setTimeout(onResize, 200));
+  if (window.visualViewport) window.visualViewport.addEventListener('resize', onResize);
+
+  // ── 시작 버튼 ──────────────────────────────────────────────────
+  $('btnStart').addEventListener('click', () => {
+    audio.init();
+    audio.resume();
+    $('start').classList.add('hidden');
+    $('hud').classList.remove('hidden');
+    game.start();
+    player.setFirstPerson(cam.mode === 'first');
+    cam.init = false;
+    resizePhone();
+    setTimeout(resizePhone, 60);
+  });
+
+  $('btnRetry').addEventListener('click', () => location.reload());
+
+  // ── 카메라 업데이트 ────────────────────────────────────────────
+  function updateCamera(dt) {
+    const s = player.state;
+    const v = player.vehicle;
+    const ratio = clamp(s.speed / v.top, 0, 1.3);
+    const fx = Math.sin(s.heading),
+      fz = Math.cos(s.heading);
+    if (cam.mode === 'third') {
+      const dist = 5.2 + Math.min(2.4, s.speed * 0.06);
+      const tx = s.x - fx * dist;
+      const tz = s.z - fz * dist;
+      const ty = 2.55 + Math.min(0.9, s.speed * 0.016);
+      if (!cam.init) {
+        cam.pos.set(tx, ty, tz);
+        cam.fov = 62;
+        cam.init = true;
+      }
+      const k = 1 - Math.exp(-dt * 8);
+      cam.pos.x += (tx - cam.pos.x) * k;
+      cam.pos.y += (ty - cam.pos.y) * k;
+      cam.pos.z += (tz - cam.pos.z) * k;
+      camera.position.copy(cam.pos);
+      if (s.shake > 0.001) {
+        camera.position.x += (Math.random() - 0.5) * s.shake * 0.55;
+        camera.position.y += (Math.random() - 0.5) * s.shake * 0.4;
+      }
+      camera.up.set(0, 1, 0);
+      camera.lookAt(s.x + fx * 8, 1.35, s.z + fz * 8);
+      camera.rotateZ(-s.lean * 0.22);
+      const targetFov = 60 + Math.min(1, ratio) * 18 + clamp(ratio - 1, 0, 0.3) * 22;
+      cam.fov = damp(cam.fov, targetFov, 4, dt);
+    } else {
+      const eye = player.model ? player.model.eye : { y: 1.6, z: 0.05 };
+      const px = s.x + fx * eye.z;
+      const pz = s.z + fz * eye.z;
+      const py = eye.y + s.bob * 2.2;
+      camera.position.set(px, py, pz);
+      if (s.shake > 0.001) {
+        camera.position.x += (Math.random() - 0.5) * s.shake * 0.22;
+        camera.position.y += (Math.random() - 0.5) * s.shake * 0.16;
+      }
+      camera.up.set(0, 1, 0);
+      camera.lookAt(px + fx * 14, py - 0.45, pz + fz * 14);
+      camera.rotateZ(-s.lean * 0.75);
+      const targetFov = 72 + Math.min(1, ratio) * 12;
+      cam.fov = damp(cam.fov, targetFov, 4, dt);
+      cam.init = false;
+    }
+    if (Math.abs(camera.fov - cam.fov) > 0.02) {
+      camera.fov = cam.fov;
+      camera.updateProjectionMatrix();
+    }
+  }
+
+  function updateFlythrough(t) {
+    const z = 172 - ((t * 17) % 344);
+    const x = 3.6 + Math.sin(t * 0.32) * 1.2;
+    camera.position.set(x, 4.25 + Math.sin(t * 0.55) * 0.16, z);
+    camera.up.set(0, 1, 0);
+    camera.lookAt(x - 1.6, 2.3, z - 46);
+    camera.rotateZ(Math.sin(t * 0.3) * 0.02);
+    if (Math.abs(camera.fov - 62) > 0.05) {
+      camera.fov = 62;
+      camera.updateProjectionMatrix();
+    }
+  }
+
+  // ── 메인 루프 ──────────────────────────────────────────────────
+  let last = performance.now();
+  let ambientT = 0;
+  let started = false;
+  let frame = 0;
+  let fpsAvg = 60;
+  let lowFpsTime = 0;
+  let quality = 0;
+
+  function loop(now) {
+    requestAnimationFrame(loop);
+    let dt = (now - last) / 1000;
+    last = now;
+    if (!(dt > 0)) dt = 0.016;
+    if (dt > 0.06) dt = 0.06;
+    ambientT += dt;
+    frame++;
+
+    pollInput();
+    const phase = game.phase;
+
+    if (phase === 'title') {
+      game.tick(dt, input);
+      traffic.update(dt, ambientT, null);
+      updateFlythrough(ambientT);
+      world.update(dt, ambientT, camera, null);
+      audio.updateEngine(0, 0, false);
+    } else {
+      if (!started) started = true;
+      game.tick(dt, input);
+      const s = player.state;
+      traffic.update(game.paused ? 0 : dt, ambientT, { x: s.x, z: s.z });
+      world.update(dt, ambientT, camera, s);
+      updateCamera(dt);
+      const v = player.vehicle;
+      audio.updateEngine(clamp(s.speed / v.top, 0, 1.2), input.throttle, !game.paused);
+      if (frame % 2 === 0) drawPhoneMinimap();
+    }
+
+    renderer.render(scene, camera);
+
+    // 자동 품질 조정 (저프레임 지속 시 해상도 단계 하향)
+    fpsAvg = fpsAvg * 0.95 + (1 / Math.max(dt, 0.001)) * 0.05;
+    if (fpsAvg < 34) lowFpsTime += dt;
+    else lowFpsTime = Math.max(0, lowFpsTime - dt * 0.5);
+    if (lowFpsTime > 3.5 && quality < 2) {
+      quality++;
+      lowFpsTime = 0;
+      pixelRatio = quality === 1 ? Math.min(basePR, 1.4) : 1;
+      renderer.setPixelRatio(pixelRatio);
+      renderer.setSize(window.innerWidth, window.innerHeight, false);
+    }
+  }
+
+  // 첫 프레임 렌더 후 로더 숨김
+  game.setPreset(game.state.preset);
+  setCamButton();
+  resizePhone();
+  await new Promise((r) => requestAnimationFrame(r));
+  renderer.render(scene, camera);
+  $('loader').classList.add('hidden');
+  window.__riderRush = { game, player, traffic, world, renderer, scene, camera, audio, input, THREE };
+  window.__riderRushReady = true;
+  last = performance.now();
+  requestAnimationFrame(loop);
+}
+
+boot().catch((err) => {
+  console.error(err);
+  showFatal('게임을 불러오는 중 문제가 발생했습니다: ' + (err && err.message ? err.message : err));
+});
+
+export {};
