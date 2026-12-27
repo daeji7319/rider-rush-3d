@@ -412,13 +412,11 @@ export function createGame(ctx) {
   player.callbacks.onCrash = () => {
     audio.crash();
     const inOrder = G.order && (G.phase === 'toPickup' || G.phase === 'pickup' || G.phase === 'toDrop');
-    if (inOrder) {
-      G.order.collisions += 1;
-      G.order.collisionFee += 2000;
-      G.order.starDelta -= 0.05;
-    } else {
-      save.balance = Math.max(0, save.balance - 2000);
-    }
+    // 배달 중이 아닐 때는 시민 차량이 서 있는 플레이어를 들이받아도 감점하지 않음
+    if (!inOrder) return;
+    G.order.collisions += 1;
+    G.order.collisionFee += 2000;
+    G.order.starDelta -= 0.05;
     save.rating = clamp(save.rating - 0.05, 1, 5);
     toast('접촉 사고 −₩2,000 (−0.05★)', 'bad');
     updateChips();
