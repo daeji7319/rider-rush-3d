@@ -72,6 +72,12 @@ export function createTraffic(scene, world, nav) {
   const nHeads = headInfo.length;
   const sigIndex = new Map();
   nav.signals.forEach((s, i) => sigIndex.set(s, i));
+  // 테스트·검증용 헤드 메타 (위치·방향·축 그룹) — 실제 인스턴스 행렬과 동일한 좌표
+  const headPos = headInfo.map((info) => {
+    const tx = info.tx, tz = info.tz;
+    const rx = -tz, rz = tx;
+    return { n: info.sig.n, tx, tz, group: info.group, x: info.sig.x + tx * (info.sig.r + 1.5) + rx * (info.w * 0.25), z: info.sig.z + tz * (info.sig.r + 1.5) + rz * (info.w * 0.25) };
+  });
 
   const housingGeo = new THREE.BoxGeometry(1.5, 0.52, 0.3);
   const lampGeo = new THREE.CircleGeometry(0.165, 12);
@@ -489,9 +495,13 @@ export function createTraffic(scene, world, nav) {
   return {
     group,
     cars,
-    signalState: (nodeIdx, t) => nav.signalState(nodeIdx, t),
+    signalState: (nodeIdx, t) => nav.signalState(nodeIdx, t === undefined ? simTime : t),
     signalGroup: nav.signalGroup,
     lights: (nodeIdx) => nav.signalState(nodeIdx, simTime),
+    heads: headPos,
+    get time() {
+      return simTime;
+    },
     applyPreset,
     update,
     mats,

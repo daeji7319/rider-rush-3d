@@ -115,6 +115,37 @@ export function createNav(map) {
     return signalGroup(sig, fx, fz) === 0 ? st.g0 : st.g1;
   }
 
+  // ── 정지선 게이트 (신호 위반 판정의 단일 기준) ──────────────────
+  // 3D 신호등 헤드·노면 정지선(world.js)과 완전히 같은 접근 방향·정지선 위치·축 그룹을 쓴다.
+  // 게이트는 각 접근로의 정지선 지점(sig.r + 1.1m)을 가로지르는 선분이다.
+  const signalGates = [];
+  for (const sig of signals) {
+    const seenDir = [];
+    for (const a of adj[sig.n]) {
+      const e = edges[a.e];
+      if (e.oneWay && a.dir === 1) continue; // 일방통행 출구 쪽엔 진입 정지선이 없음 (world.js와 동일)
+      const out = edgePolyBetween(e, a.dir === 1 ? 0 : e.len, a.dir === 1 ? Math.min(6, e.len) : Math.max(0, e.len - 6));
+      let dx = out[out.length - 1][0] - out[0][0], dz = out[out.length - 1][1] - out[0][1];
+      const dl = Math.hypot(dx, dz) || 1;
+      dx /= dl; dz /= dl;
+      const tx = -dx, tz = -dz; // 교차로로 들어오는 진행 방향
+      const ang = Math.atan2(tx, tz);
+      if (seenDir.some((v) => Math.abs(Math.atan2(Math.sin(v - ang), Math.cos(v - ang))) < 0.5)) continue;
+      seenDir.push(ang);
+      const stopD = sig.r + 1.1;
+      signalGates.push({
+        n: sig.n,
+        tx, tz,
+        x: sig.x - tx * stopD,
+        z: sig.z - tz * stopD,
+        halfW: e.w / 2 + 0.6,
+        group: signalGroup(sig, tx, tz),
+        armed: true,
+        prevU: null,
+      });
+    }
+  }
+
   // ── 엣지 위 위치 샘플링 ─────────────────────────────────────────
   function pointAt(e, d) {
     d = clamp(d, 0, e.len);
@@ -632,6 +663,7 @@ export function createNav(map) {
     adj,
     signals,
     signalByNode,
+    signalGates,
     waterMeta,
     signalState,
     signalGroup,

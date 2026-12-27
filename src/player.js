@@ -161,6 +161,12 @@ export function createPlayer(scene, world, traffic, mats, phoneCanvas, nav) {
     s.steerSm = 0;
     s.energy = 100;
     zone = -1;
+    if (nav && nav.signalGates) {
+      for (const g of nav.signalGates) {
+        g.armed = true;
+        g.prevU = null;
+      }
+    }
     braking = false;
     syncModel(0);
   }
@@ -364,34 +370,74 @@ export function createPlayer(scene, world, traffic, mats, phoneCanvas, nav) {
       }
     }
 
-    // 신호 위반 판정 (신호등 교차로 진입 순간)
-    let inZone = -1;
-    if (nav) {
-      const sigs = nav.signals;
-      for (let i = 0; i < sigs.length; i++) {
-        const sg = sigs[i];
+    // ── 신호 위반 판정: 정지선 게이트를 바깥→안쪽으로 통과하는 순간만 판정 ──
+    // 3D 신호등(traffic.updateSignals)과 완전히 같은 시계·상태·축 그룹(signalState/signalGroup)을 쓴다.
+    // 초록·노랑은 통과 허용, 이미 정지선을 넘어선 상태에서 빨간불로 바뀌는 경우는 위반 아님,
+    // 빨간불일 때 정지선을 실제로 넘어 진입한 경우에만 게이트당 1회 위반.
+    if (nav && traffic && nav.signalGates) {
+      const gates = nav.signalGates;
+      for (let i = 0; i < gates.length; i++) {
+        const g = gates[i];
+        const dxg = s.x - g.x, dzg = s.z - g.z;
+        const reach = g.halfW + 14;
+        if (dxg * dxg + dzg * dzg > reach * reach) {
+          g.armed = true;
+          g.prevU = null;
+          continue;
+        }
+        const u = dxg * g.tx + dzg * g.tz; // + = 정지선을 넘어 교차로 쪽
+        const v = dxg * -g.tz + dzg * g.tx; // 진행 방향 기준 좌우 오프셋
+        const inLane = Math.abs(v) <= g.halfW;
+        const pu = g.prevU;
+        if (!g.armed) {
+          // 정지선 뒤로 돌아가거나 접근로 폭을 벗어나면 재장전
+          if (u < -0.8 && Math.abs(v) <= g.halfW + 1.5) {
+            g.armed = true;
+            g.prevU = u;
+          } else {
+            g.prevU = u;
+          }
+          continue;
+        }
+        g.prevU = u;
+        if (pu !== null && pu <= 0 && u > 0 && inLane && s.speed > 0.8) {
+          g.armed = false;
+          const st = traffic.signalState(g.n);
+          if (st) {
+            const light = g.group === 0 ? st.g0 : st.g1;
+            if (light === 'red') {
+              if (callbacks.onViolation) callbacks.onViolation(g.n);
+            }
+          }
+        }
+      }
+    } else if (nav) {
+      // 게이트 정보가 없는 경우(구버전 호환): 기존 구역 방식 폴백
+      let inZone = -1;
+      for (let i = 0; i < nav.signals.length; i++) {
+        const sg = nav.signals[i];
         const ddx = s.x - sg.x, ddz = s.z - sg.z;
         if (ddx * ddx + ddz * ddz < sg.r * sg.r) {
           inZone = sg.n;
           break;
         }
       }
-    }
-    if (inZone !== -1) {
-      if (zone !== inZone) {
-        zone = inZone;
-        const sig = nav.signalByNode.get(inZone);
-        const st = nav.signalState(inZone, t);
-        if (sig && st) {
-          const g = nav.signalGroup(sig, fx, fz);
-          const light = g === 0 ? st.g0 : st.g1;
-          if (light === 'red' && s.speed > 1.5) {
-            if (callbacks.onViolation) callbacks.onViolation(inZone);
+      if (inZone !== -1) {
+        if (zone !== inZone) {
+          zone = inZone;
+          const sig = nav.signalByNode.get(inZone);
+          const st = nav.signalState(inZone, t);
+          if (sig && st) {
+            const g = nav.signalGroup(sig, fx, fz);
+            const light = g === 0 ? st.g0 : st.g1;
+            if (light === 'red' && s.speed > 1.5) {
+              if (callbacks.onViolation) callbacks.onViolation(inZone);
+            }
           }
         }
+      } else {
+        zone = -1;
       }
-    } else {
-      zone = -1;
     }
 
     if (wallCd > 0) wallCd -= dt;

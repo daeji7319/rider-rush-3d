@@ -569,8 +569,8 @@ export function createGame(ctx) {
       if (G.time >= G.offer.expireAt) declineOffer(true);
     }
 
-    // 플레이어 물리
-    player.update(dt, input, G.time);
+    // 플레이어 물리 — 신호 판정도 3D 신호등과 같은 시계(traffic.time)를 쓴다
+    player.update(dt, input, traffic.time);
 
     // 내비 진행
     if ((G.phase === 'toPickup' || G.phase === 'toDrop') && G.route) {
@@ -582,7 +582,7 @@ export function createGame(ctx) {
       if (G.phase === 'toPickup' && dPoi < PICKUP_RADIUS) startPickup();
       else if (G.phase === 'toDrop' && dPoi < DROP_RADIUS) finishDelivery();
     } else if (G.phase === 'pickup') {
-      player.update(0, { steer: 0, throttle: 0, brake: 1 }, G.time);
+      player.update(0, { steer: 0, throttle: 0, brake: 1 }, traffic.time);
       G.order.pickupTimer = (G.order.pickupTimer ?? PICKUP_TIME) - dt;
       const dPoi = Math.hypot(player.state.x - G.order.shop.x, player.state.z - G.order.shop.z);
       if (dPoi > PICKUP_RADIUS + 4.5) {
@@ -611,7 +611,7 @@ export function createGame(ctx) {
       speed: s.speed,
       route: G.route && G.phase !== 'pickup' ? G.route.poly : null,
       target,
-      signalState: (nodeIdx) => traffic.signalState(nodeIdx, G.time),
+      signalState: (nodeIdx) => traffic.signalState(nodeIdx),
       time: G.time,
       active: G.phase !== 'title',
     };

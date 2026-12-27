@@ -405,9 +405,10 @@ async function boot() {
       audio.updateEngine(0, 0, false);
     } else {
       if (!started) started = true;
-      game.tick(dt, input);
       const s = player.state;
+      // 신호등·차량을 먼저 갱신해야 이번 프레임 플레이어 판정과 3D 신호등 색이 같은 시계를 쓴다
       traffic.update(game.paused ? 0 : dt, ambientT, { x: s.x, z: s.z });
+      game.tick(dt, input);
       world.update(dt, ambientT, camera, s);
       updateCamera(dt, ambientT);
       const v = player.vehicle;

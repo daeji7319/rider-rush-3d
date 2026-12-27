@@ -547,16 +547,17 @@ export function buildWorld(scene, renderer, map, nav) {
 
   // ── 지면 (도시 대지 — 공터·콘크리트·흙) ──────────────────────────
   const lotTex = makeLotTex();
-  lotTex.repeat.set(240, 240);
+  lotTex.repeat.set(240 * (Math.max(rect[1] - rect[0], rect[3] - rect[2]) + 1200) / 3000, 240 * (Math.max(rect[1] - rect[0], rect[3] - rect[2]) + 1200) / 3000);
   const groundMat = new THREE.MeshStandardMaterial({
     map: lotTex,
     color: 0x4c5364,
     roughness: 0.95,
     metalness: 0.0,
   });
-  const ground = new THREE.Mesh(new THREE.PlaneGeometry(3000, 3000), groundMat);
+  const groundSize = Math.max(rect[1] - rect[0], rect[3] - rect[2]) + 1200;
+  const ground = new THREE.Mesh(new THREE.PlaneGeometry(groundSize, groundSize), groundMat);
   ground.rotation.x = -Math.PI / 2;
-  ground.position.y = 0;
+  ground.position.set((rect[0] + rect[1]) / 2, 0, (rect[2] + rect[3]) / 2);
   ground.receiveShadow = true;
   group.add(ground);
 
@@ -1021,7 +1022,7 @@ export function buildWorld(scene, renderer, map, nav) {
         .filter((b) => b.kind === 'apartments' && /^\d+$/.test(b.name || ''))
         .map((b) => b.name)
     ),
-  ].slice(0, 128);
+  ].slice(0, 220);
   const dongAtlas = makeDongAtlas(aptNumberNames);
   const dongCell = new Map();
   aptNumberNames.forEach((nm, i) => dongCell.set(nm, dongAtlas.cells[i]));
@@ -1035,7 +1036,7 @@ export function buildWorld(scene, renderer, map, nav) {
     seenPoi.add(p.id);
     if (p.name.length > 24) continue;
     signPois.push(p);
-    if (signPois.length >= 158) break;
+    if (signPois.length >= 256) break;
   }
   signPois.push({ id: 'lm-jinyang', name: '진양고등학교' }, { id: 'lm-lotte', name: '롯데몰 진주점' });
   const poiAtlas = makePoiSignAtlas(signPois.map((p) => p.name));
@@ -1174,6 +1175,7 @@ export function buildWorld(scene, renderer, map, nav) {
     const isSmallUtil = kind === 'industrial' || kind === 'warehouse' || kind === 'garage' || kind === 'garages' || kind === 'shed' || kind === 'greenhouse';
     const isHouse = kind === 'house' || kind === 'detached' || kind === 'terrace' || kind === 'residential';
     const isShopLike = !isLotte && !isApt && !isSchool && !isPublic && !isSmallUtil && !isHouse && H >= 4.2 && area >= 26;
+    const isInfill = !!b.infill; // 절차적 인필 건물: 옥상 디테일을 간소화해 모바일 삼각형 예산 절약
 
     let styleIdx;
     if (isJinyang || isSchool) styleIdx = 8;
@@ -1326,7 +1328,7 @@ export function buildWorld(scene, renderer, map, nav) {
 
     // ── 입체 파사드: 코너 기둥·커튼월 핀·아파트 포인트 띠·동 번호 ──
     if (!isLotte) {
-      if ((isShopLike || isPublic) && H >= 6.6 && bEdges.length <= 14) {
+      if (!isInfill && (isShopLike || isPublic) && H >= 6.6 && bEdges.length <= 14) {
         for (let i = 0; i < bEdges.length; i++) {
           const e1 = bEdges[i], e2 = bEdges[(i + 1) % bEdges.length];
           let nx = e1.nx + e2.nx, nz = e1.nz + e2.nz;
@@ -1338,7 +1340,7 @@ export function buildWorld(scene, renderer, map, nav) {
           addPrism(roofDetailBatch, cxp, czp, tx, tz, nx, nz, 0.62, 0.5, 4.5, H - 0.3, trimSide, trimTop, trimSide);
         }
       }
-      if ((styleIdx === 0 || styleIdx === 5 || styleIdx === 7) && H >= 10 && !isApt) {
+      if (!isInfill && (styleIdx === 0 || styleIdx === 5 || styleIdx === 7) && H >= 10 && !isApt) {
         for (const info of edgeInfo) {
           const ed = info.ed;
           if (!info.facing || ed.L < 7) continue;
@@ -1400,7 +1402,7 @@ export function buildWorld(scene, renderer, map, nav) {
         const y0 = H, y1 = H + pH;
         const nOut = [ox, 0, oz], nIn = [-ox, 0, -oz];
         roofDetailBatch.quad([ax, y0, az], [bx, y0, bz], [bx, y1, bz], [ax, y1, az], nOut, nOut, nOut, nOut, [0, 0], [1, 0], [1, 1], [0, 1], cPar);
-        roofDetailBatch.quad([ax + ix, y0, az + iz], [bx + ix, y0, bz + iz], [bx + ix, y1, bz + iz], [ax + ix, y1, az + iz], nIn, nIn, nIn, nIn, [0, 0], [1, 0], [1, 1], [0, 1], cParIn);
+        if (!isInfill) roofDetailBatch.quad([ax + ix, y0, az + iz], [bx + ix, y0, bz + iz], [bx + ix, y1, bz + iz], [ax + ix, y1, az + iz], nIn, nIn, nIn, nIn, [0, 0], [1, 0], [1, 1], [0, 1], cParIn);
         roofDetailBatch.quad([ax, y1, az], [bx, y1, bz], [bx + ix, y1, bz + iz], [ax + ix, y1, az + iz], UPV, UPV, UPV, UPV, [0, 0], [1, 0], [1, 1], [0, 1], cCap);
       }
       const insideRoof = (x, z) => {
@@ -1427,7 +1429,7 @@ export function buildWorld(scene, renderer, map, nav) {
         }
         return false;
       };
-      if (area > 70 && H >= 6) {
+      if (!isInfill && area > 70 && H >= 6) {
         if (rnd() < 0.42) {
           tryPlace((px, pz) => {
             roofBox(px, pz, 1, 0, 2.5, 2.3, 0, 2.35, tint.clone().multiplyScalar(0.92), tint.clone().multiplyScalar(0.84), H);
@@ -1443,7 +1445,7 @@ export function buildWorld(scene, renderer, map, nav) {
           });
         }
       }
-      if (area > 380 && H >= 12) {
+      if (!isInfill && area > 380 && H >= 12) {
         // 기계실 펜트하우스 + 엘리베이터탑
         tryPlace((px, pz) => {
           roofBox(px, pz, 1, 0, Math.min(10, (rMaxX - rMinX) * 0.28), Math.min(7, (rMaxZ - rMinZ) * 0.24), 0, 2.9, tint.clone().multiplyScalar(0.9), tint.clone().multiplyScalar(0.78), H);
@@ -1454,7 +1456,7 @@ export function buildWorld(scene, renderer, map, nav) {
           });
         }
       }
-      if (rnd() < 0.68) {
+      if (!isInfill && rnd() < 0.68) {
         const nAc = 1 + Math.floor(rnd() * 2.4);
         for (let k = 0; k < nAc; k++) {
           tryPlace((px, pz) => {
@@ -1463,12 +1465,12 @@ export function buildWorld(scene, renderer, map, nav) {
           });
         }
       }
-      if (rnd() < 0.5) {
+      if (!isInfill && rnd() < 0.5) {
         tryPlace((px, pz) => {
           roofBox(px, pz, 1, 0, 0.12, 0.12, 0, 0.75 + rnd() * 0.5, new THREE.Color(0x8f949c), new THREE.Color(0x70757c), H);
         });
       }
-      if (H >= 15 && rnd() < 0.3) {
+      if (!isInfill && H >= 15 && rnd() < 0.3) {
         tryPlace((px, pz) => {
           roofBox(px, pz, 1, 0, 0.05, 0.05, 0, 2.6, new THREE.Color(0x9aa0a8), new THREE.Color(0x7d838c), H);
           roofBox(px, pz, 1, 0, 0.9, 0.05, 0.6, 0.04, new THREE.Color(0x9aa0a8), new THREE.Color(0x7d838c), H + 1.9);
@@ -1657,6 +1659,39 @@ export function buildWorld(scene, renderer, map, nav) {
     group.add(mesh);
     return mesh;
   }
+  // 큰 배치를 공간 청크(N×N)로 쪼개 프러스텀 컬링이 되게 한다 (드로우콜 소폭 증가, 삼각형 대폭 절감)
+  function finishChunked(batch, mat, N, castShadow) {
+    const P = batch.pos, Nn = batch.nor, U = batch.uv, C = batch.col;
+    const nTri = P.length / 9;
+    const x0 = rect[0], z0 = rect[2];
+    const sx = (rect[1] - rect[0]) / N, sz = (rect[3] - rect[2]) / N;
+    const B = [];
+    for (let i = 0; i < N * N; i++) B.push({ pos: [], nor: [], uv: [], col: [] });
+    for (let t = 0; t < nTri; t++) {
+      const i9 = t * 9, i6 = t * 6;
+      const mx = (P[i9] + P[i9 + 3] + P[i9 + 6]) / 3;
+      const mz = (P[i9 + 2] + P[i9 + 5] + P[i9 + 8]) / 3;
+      let gx = Math.floor((mx - x0) / sx); gx = gx < 0 ? 0 : gx >= N ? N - 1 : gx;
+      let gz = Math.floor((mz - z0) / sz); gz = gz < 0 ? 0 : gz >= N ? N - 1 : gz;
+      const b = B[gz * N + gx];
+      for (let k = 0; k < 9; k++) { b.pos.push(P[i9 + k]); b.nor.push(Nn[i9 + k]); }
+      for (let k = 0; k < 6; k++) { b.uv.push(U[i6 + k]); b.col.push(C[i6 + k]); }
+    }
+    for (const b of B) {
+      if (!b.pos.length) continue;
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(b.pos), 3));
+      g.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(b.nor), 3));
+      g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(b.uv), 2));
+      g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(b.col), 3));
+      g.computeBoundingSphere();
+      const m = new THREE.Mesh(g, mat);
+      m.castShadow = castShadow;
+      m.receiveShadow = false;
+      m.renderOrder = 1;
+      group.add(m);
+    }
+  }
   wallBatches.forEach((b, i) => {
     if (b.empty) return;
     const st = facadeStyles[i];
@@ -1676,7 +1711,7 @@ export function buildWorld(scene, renderer, map, nav) {
     finishMesh(b, mat, true);
   });
   if (!roofBatch.empty) finishMesh(roofBatch, roofMat, true);
-  if (!roofDetailBatch.empty) finishMesh(roofDetailBatch, roofDetailMat, true);
+  if (!roofDetailBatch.empty) finishChunked(roofDetailBatch, roofDetailMat, 4, true);
   if (!groundBatch.empty) {
     const m = finishMesh(groundBatch, groundFacadeMat, false);
     m.receiveShadow = true;
@@ -1844,33 +1879,54 @@ export function buildWorld(scene, renderer, map, nav) {
     retail: [15, 10],
   };
 
-  // 앞면에서 뒤(+n)로 건물과 겹치지 않는 최대 깊이 계산
+  // 앞면에서 뒤(+n)로 건물과 겹치지 않는 최대 깊이 계산 — 건물 폴리곤과 진열창 사각형의 정확한 교차 검사
   function shopFreeDepth(fx, fz, nx, nz, tx, tz, hw) {
-    const us = [-hw + 0.32, 0, hw - 0.32];
-    const hitAt = (u, d) => {
-      const px = fx + tx * u + nx * d, pz = fz + tz * u + nz * d;
+    const M = 0.14;
+    const loc = (pt) => { const rx = pt[0] - fx, rz = pt[1] - fz; return [rx * tx + rz * tz, rx * nx + rz * nz]; };
+    const segInt = (a, b, c, d) => {
+      const r1x = b[0] - a[0], r1z = b[1] - a[1], r2x = d[0] - c[0], r2z = d[1] - c[1];
+      const den = r1x * r2z - r1z * r2x;
+      if (Math.abs(den) < 1e-12) return false;
+      const t = ((c[0] - a[0]) * r2z - (c[1] - a[1]) * r2x) / den;
+      const u = ((c[0] - a[0]) * r1z - (c[1] - a[1]) * r1x) / den;
+      return t > 0 && t < 1 && u > 0 && u < 1;
+    };
+    const hitRect = (D) => {
+      const u0 = -hw - M, u1 = hw + M, d0 = -M, d1 = D + M;
+      const cx = fx + nx * (D * 0.5), cz = fz + nz * (D * 0.5);
+      const rad = hw + D * 0.5 + 1.0;
       for (const b of buildingColliders) {
-        if (px < b.bbox[0] - 0.15 || px > b.bbox[1] + 0.15 || pz < b.bbox[2] - 0.15 || pz > b.bbox[3] + 0.15) continue;
-        if (pointInPoly(px, pz, b.poly)) return true;
-        for (const ed of b.edges) {
-          const ddx = ed.q[0] - ed.p[0], ddz = ed.q[1] - ed.p[1];
-          const L2 = ddx * ddx + ddz * ddz || 1;
-          let t = ((px - ed.p[0]) * ddx + (pz - ed.p[1]) * ddz) / L2;
-          t = clamp(t, 0, 1);
-          if (Math.hypot(px - (ed.p[0] + ddx * t), pz - (ed.p[1] + ddz * t)) < 0.14) return true;
+        if (b.cx < cx - rad || b.cx > cx + rad || b.cz < cz - rad || b.cz > cz + rad) continue;
+        const poly = b.poly, n = poly.length;
+        const P = new Array(n);
+        let anyIn = false, allIn = true;
+        for (let i = 0; i < n; i++) {
+          const l = loc(poly[i]); P[i] = l;
+          const ins = l[0] >= u0 && l[0] <= u1 && l[1] >= d0 && l[1] <= d1;
+          if (ins) anyIn = true; else allIn = false;
+        }
+        if (anyIn) return true;
+        if (allIn) return true;
+        // 사각형 네 꼭짓점이 건물 안인가
+        for (const c of [[u0, d0], [u1, d0], [u0, d1], [u1, d1]]) {
+          let inside = false;
+          for (let i = 0, j = n - 1; i < n; j = i++) {
+            const xi = P[i][0], zi = P[i][1], xj = P[j][0], zj = P[j][1];
+            if ((zi > c[1]) !== (zj > c[1]) && c[0] < ((xj - xi) * (c[1] - zi)) / (zj - zi) + xi) inside = !inside;
+          }
+          if (inside) return true;
+        }
+        // 건물 모서리와 사각형 변의 교차
+        for (let i = 0; i < n; i++) {
+          const a = P[i], b2 = P[(i + 1) % n];
+          if (segInt(a, b2, [u0, d0], [u1, d0]) || segInt(a, b2, [u1, d0], [u1, d1]) || segInt(a, b2, [u1, d1], [u0, d1]) || segInt(a, b2, [u0, d1], [u0, d0])) return true;
         }
       }
       return false;
     };
     let best = 0.55;
-    outer: for (let D = SHOP_D_MAX; D >= 0.6; D -= 0.25) {
-      for (const u of us) {
-        for (let d = 0.55; d <= D + 1e-6; d += 0.3) {
-          if (hitAt(u, Math.min(d, D))) continue outer;
-        }
-      }
-      best = D;
-      break;
+    for (let D = SHOP_D_MAX; D >= 0.6; D -= 0.25) {
+      if (!hitRect(D)) { best = D; break; }
     }
     return best;
   }
@@ -2640,8 +2696,12 @@ export function buildWorld(scene, renderer, map, nav) {
         }
       }
     }
-    // 가로변 가로수 (인도 위)
+    // 가로변 가로수 (인도 위) — 넓어진 맵 전체에 고르게 분포하도록 가장 긴 간선부터 섞어 배치
     const major = edges.filter((e) => MAJOR_CLS[e.cls] && e.len > 20 && !e.bridge);
+    for (let i = major.length - 1; i > 0; i--) {
+      const j = Math.floor(rnd() * (i + 1));
+      const tmp = major[i]; major[i] = major[j]; major[j] = tmp;
+    }
     for (const e of major) {
       if (trees.length >= 470) break;
       const sw = SIDEWALK_W[e.cls] ?? 2.0;
