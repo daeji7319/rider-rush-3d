@@ -1,5 +1,5 @@
 import THREE from './three.js';
-import { PRESETS, SIGN_TEXTS, SIGN_BAND_START } from './config.js';
+import { PRESETS } from './config.js';
 import { mulberry32, clamp, mergeGeos, paint, QuadBatch } from './util.js';
 import {
   makeGlowTex,
@@ -8,8 +8,6 @@ import {
   makeSidewalkTex,
   makeLotTex,
   makeCloudTex,
-  makeSignAtlas,
-  makeVerticalAtlas,
   makeStorefrontAtlas,
   makeFacadeStyles,
   makeGroundAtlas,
@@ -119,6 +117,8 @@ const STYLE_TINTS = [
   [0xffffff, 0xfaf6ee, 0xf1ede4, 0xf6f1e6], // 6 apt
   [0xffffff, 0xf0f5fb, 0xe2eaf4], // 7 curtain
   [0xffffff, 0xfff8f0, 0xfff2e6], // 8 school
+  [0xffffff, 0xf4ece4, 0xe8dcd0, 0xdcd0c4, 0xeee4da], // 9 gobrick 고벽돌
+  [0xffffff, 0xfaf4e8, 0xf2eadc, 0xeae2d2, 0xf6f0e4], // 10 stucco 아이보리 스타코
 ];
 const TREE_COLS = [0xffc21f, 0xf2a81a, 0xe8b422, 0xa8c43a, 0xf08a1c, 0xffd23a, 0xd9aa22, 0x8fae42, 0x7da33c];
 const MAJOR_CLS = { secondary: 5, secondary_link: 4, tertiary: 4, tertiary_link: 3 };
@@ -1008,8 +1008,6 @@ export function buildWorld(scene, renderer, map, nav) {
   }
 
   // ── 아틀라스 ────────────────────────────────────────────────────
-  const signAtlas = makeSignAtlas();
-  const vertAtlas = makeVerticalAtlas();
   const storeAtlas = makeStorefrontAtlas();
   const facadeStyles = makeFacadeStyles();
   const groundAtlas = makeGroundAtlas();
@@ -1027,25 +1025,29 @@ export function buildWorld(scene, renderer, map, nav) {
   const dongCell = new Map();
   aptNumberNames.forEach((nm, i) => dongCell.set(nm, dongAtlas.cells[i]));
 
-  // 간판 아틀라스: 실제 POI 이름 (최대 160개) + 랜드마크 표지
-  const poiList = [...map.shops, ...map.drops].filter((p, i, arr) => arr.findIndex((q) => q.id === p.id) === i);
-  const seenPoi = new Set();
-  const signPois = [];
-  for (const p of poiList) {
-    if (seenPoi.has(p.id)) continue;
-    seenPoi.add(p.id);
-    if (p.name.length > 24) continue;
-    signPois.push(p);
-    if (signPois.length >= 256) break;
-  }
-  signPois.push({ id: 'lm-jinyang', name: '진양고등학교' }, { id: 'lm-lotte', name: '롯데몰 진주점' });
-  const poiAtlas = makePoiSignAtlas(signPois.map((p) => p.name));
+  // 간판 아틀라스: OSM에서 검증된 실제 상호·건물명(map.signs) + 픽업 상점 + 랜드마크만.
+  // 지어낸 상호(헤어살롱·PC방 같은 공용 간판 텍스트)는 일절 넣지 않는다.
+  const signEntries = Array.isArray(map.signs) ? map.signs : [];
+  const signNames = [];
+  const signNameIdx = new Map();
+  const regSignName = (nm) => {
+    if (!nm || signNameIdx.has(nm)) return;
+    signNameIdx.set(nm, signNames.length);
+    signNames.push(nm);
+  };
+  map.shops.forEach((s) => regSignName(s.name));
+  signEntries.forEach((s) => regSignName(s.name));
+  regSignName('진양고등학교');
+  regSignName('롯데몰 진주점');
+  const poiAtlas = makePoiSignAtlas(signNames);
+  const signCellByName = (nm) => poiAtlas.cells[signNameIdx.get(nm)];
   const shopCell = new Map();
-  const signPoiCells = new Map();
-  signPois.forEach((p, i) => {
-    signPoiCells.set(p.id, poiAtlas.cells[i]);
-    if (p.fx !== undefined) shopCell.set(p.id, i);
+  map.shops.forEach((s) => {
+    const i = signNameIdx.get(s.name);
+    if (i !== undefined) shopCell.set(s.id, i);
   });
+  const lmJinyangCell = signCellByName('진양고등학교');
+  const lmLotteCell = signCellByName('롯데몰 진주점');
 
   const roofMat = new THREE.MeshStandardMaterial({ color: 0x2b2f38, roughness: 0.92, metalness: 0.05, vertexColors: true, side: THREE.DoubleSide });
   const roofDetailMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.82, metalness: 0.08, side: THREE.DoubleSide, envMapIntensity: 0.7 });
@@ -1103,6 +1105,8 @@ export function buildWorld(scene, renderer, map, nav) {
     [0xe6dfd2, 0xf4efe4, 0xb4ab9a],
     [0xdfe6ee, 0xf3f7fb, 0xb7c1cd],
     [0xefede6, 0xfbf9f3, 0xc2bfb4],
+    [0xd8cfc4, 0xefe8dc, 0x9c9086],
+    [0xe8e1d2, 0xf8f3e8, 0xb9b0a0],
   ];
   const JINYANG = [577.7, 230.1];
 
@@ -1141,6 +1145,7 @@ export function buildWorld(scene, renderer, map, nav) {
   const colliders = [];
   const built = [];
   const builtById = new Map();
+  const builtByOsmId = new Map();
   const AO_H = 1.15;
   const _col = new THREE.Color();
   const WHITE = new THREE.Color(0xffffff);
@@ -1185,10 +1190,11 @@ export function buildWorld(scene, renderer, map, nav) {
     else if (isPublic) styleIdx = rnd() < 0.55 ? 7 : rnd() < 0.5 ? 0 : 5;
     else if (isShopLike) {
       if (H >= 26 || area >= 650) styleIdx = [0, 7, 4, 5][Math.floor(rnd() * 4)];
-      else styleIdx = [4, 3, 1, 0, 5, 4, 3][Math.floor(rnd() * 7)];
-    } else if (isHouse) styleIdx = rnd() < 0.55 ? 2 : 4;
-    else if (isSmallUtil) styleIdx = 1;
-    else styleIdx = [4, 0, 3, 1, 7, 2][Math.floor(rnd() * 6)];
+      else if (H < 10) styleIdx = [4, 3, 1, 9, 10, 2, 5, 9, 10, 4][Math.floor(rnd() * 10)];
+      else styleIdx = [4, 3, 1, 0, 5, 9, 10, 4, 3][Math.floor(rnd() * 9)];
+    } else if (isHouse) styleIdx = [2, 10, 4, 9, 10][Math.floor(rnd() * 5)];
+    else if (isSmallUtil) styleIdx = rnd() < 0.5 ? 1 : 10;
+    else styleIdx = [4, 0, 3, 1, 7, 2, 9, 10][Math.floor(rnd() * 8)];
 
     const batch = wallBatches[styleIdx];
     const tintPal = STYLE_TINTS[styleIdx] || STYLE_TINTS[0];
@@ -1200,13 +1206,16 @@ export function buildWorld(scene, renderer, map, nav) {
 
     const floors = Math.max(1, Math.round(H / 3.3));
     const vFull = floors / 4;
-    const vAt = (y) => (y / H) * vFull;
+    // 같은 외벽 텍스처가 건물마다 같은 창 위치에서 반복되지 않도록 창 1칸(3.2m)·층 1칸(1/4 타일) 단위로 시프트
+    const uShift = Math.floor(rnd() * 4) * 3.2;
+    const vShift = Math.floor(rnd() * 4) * 0.25;
+    const vAt = (y) => (y / H) * vFull + vShift;
     const aoH = Math.min(AO_H, H * 0.45);
     const tintAO = tint.clone().multiplyScalar(0.5);
     const emitWalls = (edges2, y0, y1, uOff) => {
       for (const ed of edges2) {
         const L = ed.L;
-        const u0 = (ed.cum + uOff) / 12.8, u1 = (ed.cum + uOff + L) / 12.8;
+        const u0 = (ed.cum + uOff + uShift) / 12.8, u1 = (ed.cum + uOff + uShift + L) / 12.8;
         const nn = [ed.nx, 0, ed.nz];
         if (y0 < aoH) {
           const ya = Math.min(aoH, y1);
@@ -1281,12 +1290,29 @@ export function buildWorld(scene, renderer, map, nav) {
       if (isPublic && H >= 13 && Hp === 0) addCorniceRing(roofDetailBatch, bEdges, 8.9, 9.3, 0.3, trimSide, trimTop, trimDark);
     }
 
-    // ── 1층 기단부 (상가 진열창·로비·아파트 기단) ──
+    // ── 1층 기단부 (OSM 건물·인필 공통: 무문자 상가 진열창·로비·현관·셔터) ──
+    // 셀: 0 stoneShopWarm 1 graniteMart 2 darkCafe 3 brickResto 4 bakeryWarm 5 retailBoutique
+    //     6 clinicClean 7 shutterClosed 8 shutterHalf 9 lobbyOffice 10 lobbyPublic 11 lobbyBank
+    //     12 aptBase 13 aptLobby 14 schoolBase 15 parkingGate 16 plainGranite 17 houseBase
+    //     18 awningCafe 19 darkBar 20 glassDoorEntry 21 convBright 22 laundromat 23 plainConcrete
     let groundDone = false;
+    const awnCols = [0x23324a, 0x3d2a22, 0x2c2f36, 0x4a2622, 0x2f3d4d, 0x3a3340];
+    const awnCol = new THREE.Color(awnCols[Math.floor(rnd() * awnCols.length)]).multiplyScalar(0.42);
+    const awnSide = awnCol.clone().multiplyScalar(0.66);
+    const shopThemes = [
+      [0, 3, 18, 4, 2, 19, 1, 18],      // 식당·카페형
+      [2, 18, 19, 4, 0, 5, 2, 21],      // 카페·베이커리형
+      [1, 21, 22, 6, 5, 1, 8, 7],       // 생활서비스형
+      [0, 1, 2, 3, 5, 18, 19, 21],      // 종합 상가형
+    ];
+    const shopTheme = shopThemes[Math.floor(rnd() * shopThemes.length)];
+    const officeTheme = [9, 10, 11, 20];
+    let lastCi = -1;
     if (!isLotte && H >= 3.0 && !isSmallUtil && area >= 24) {
       const gTop = Math.min(isApt ? 4.4 : 4.2, H - 0.05);
       if (gTop > 2.4) {
         groundDone = true;
+        let shopCur = Math.floor(rnd() * shopTheme.length);
         for (const info of edgeInfo) {
           const ed = info.ed;
           if (ed.L < 1.1) continue;
@@ -1296,31 +1322,76 @@ export function buildWorld(scene, renderer, map, nav) {
             const t0 = k / nb, t1 = (k + 1) / nb;
             const p = [ed.p[0] + (ed.q[0] - ed.p[0]) * t0, ed.p[1] + (ed.q[1] - ed.p[1]) * t0];
             const q = [ed.p[0] + (ed.q[0] - ed.p[0]) * t1, ed.p[1] + (ed.q[1] - ed.p[1]) * t1];
-            let ci = 14, colMul = 1;
+            let ci = 16, colMul = 1;
             if (isApt) {
-              ci = facing && k === Math.floor(nb / 2) && ed.L >= 5 ? 11 : 10;
+              ci = facing && k === Math.floor(nb / 2) && ed.L >= 5 ? 13 : (k % 2 === 0 ? 12 : 16);
               colMul = facing ? 1.0 : 0.86;
             } else if (isPublic) {
-              ci = OFFICE_GROUND[Math.floor(rnd() * OFFICE_GROUND.length)];
+              ci = facing ? officeTheme[Math.floor(rnd() * officeTheme.length)] : (rnd() < 0.55 ? 16 : 23);
               colMul = facing ? 1.0 : 0.9;
             } else if (isSchool) {
-              ci = 12;
+              ci = 14;
               colMul = 1.0;
             } else if (isShopLike) {
               if (facing) {
-                ci = SHOP_GROUND[Math.floor(rnd() * SHOP_GROUND.length)];
-                if (H < 6.4 || rnd() < 0.08) ci = rnd() < 0.2 ? 13 : ci;
+                ci = shopTheme[shopCur % shopTheme.length];
+                shopCur++;
+                // 인필 상가 일부는 측면·이면 구간에 닫힌 셔터(현실적인 공실·휴무)
+                if (isInfill && rnd() < 0.16) ci = rnd() < 0.55 ? 7 : 8;
+                else if (rnd() < 0.06) ci = 8;
+                colMul = 1.0;
               } else {
-                ci = rnd() < 0.6 ? 14 : 1;
-                colMul = 0.78;
+                ci = rnd() < 0.08 ? 15 : (rnd() < 0.55 ? 16 : 23); // 후면·측면은 무문자 석재/콘크리트(+간혹 주차장 램프)
+                colMul = 0.82;
               }
+            } else if (isHouse) {
+              ci = facing ? 17 : (rnd() < 0.5 ? 16 : 23);
+              colMul = facing ? 1.0 : 0.9;
             } else {
-              ci = rnd() < 0.5 ? 15 : 14;
+              ci = rnd() < 0.5 ? 16 : 23;
               colMul = 0.92;
             }
+            const ALT_CELL = { 12: 16, 16: 23, 23: 12, 7: 8, 8: 7 };
+            if (ci === lastCi && ALT_CELL[ci] !== undefined) ci = ALT_CELL[ci];
+            lastCi = ci;
             const cell = groundAtlas.cells[ci];
             _col.setScalar(colMul);
             addWallQuad(groundBatch, p, q, ed.nx, ed.nz, 0.0, gTop, 0.055, [cell.u0, cell.v0, cell.u1, cell.v1], _col);
+          }
+        }
+        // ── 무지 천막 어닝(상가) · 공공기관 입구 캐노피 (3D 디테일) ──
+        if (isShopLike && H >= 4.2 && H <= 30) {
+          for (const info of edgeInfo) {
+            if (!info.facing) continue;
+            const ed = info.ed;
+            if (ed.L < 6.0) continue;
+            if (rnd() > 0.36) continue;
+            const w = Math.min(ed.L * 0.52, 8.0);
+            const yIn = 3.12, proj = 0.82, drop = 0.28, val = 0.18;
+            const t0 = Math.max(0.03, (ed.L - w) / (2 * ed.L)), t1 = Math.min(0.97, (ed.L + w) / (2 * ed.L));
+            const P = (t, off, y) => [ed.p[0] + (ed.q[0] - ed.p[0]) * t + ed.nx * off, y, ed.p[1] + (ed.q[1] - ed.p[1]) * t + ed.nz * off];
+            const yOut = yIn - drop;
+            const a = P(t0, 0.04, yIn), b = P(t1, 0.04, yIn), c = P(t1, proj, yOut), d = P(t0, proj, yOut);
+            const up = [0, 1, 0], nOut = [ed.nx, 0, ed.nz];
+            roofDetailBatch.quad(a, b, c, d, up, up, up, up, [0, 0], [1, 0], [1, 1], [0, 1], awnCol);
+            const e = P(t0, proj, yOut - val), f = P(t1, proj, yOut - val);
+            roofDetailBatch.quad(e, f, c, d, nOut, nOut, nOut, nOut, [0, 0], [1, 0], [1, 1], [0, 1], awnSide);
+          }
+        }
+        if (isPublic && H >= 8) {
+          const facP = edgeInfo.filter((x) => x.facing && x.ed.L >= 8).sort((a, b) => b.ed.L - a.ed.L);
+          if (facP.length) {
+            const ed = facP[0].ed;
+            const L = ed.L;
+            const tx = (ed.q[0] - ed.p[0]) / L, tz = (ed.q[1] - ed.p[1]) / L;
+            const w = Math.min(8.0, L * 0.36), depth = 1.9, yc = 3.7;
+            const mx = ed.p[0] + (ed.q[0] - ed.p[0]) * 0.5, mz = ed.p[1] + (ed.q[1] - ed.p[1]) * 0.5;
+            const cx2 = mx + ed.nx * (depth * 0.5 + 0.05), cz2 = mz + ed.nz * (depth * 0.5 + 0.05);
+            addPrism(roofDetailBatch, cx2, cz2, tx, tz, ed.nx, ed.nz, w, depth, yc, yc + 0.22, trimDark, trimTop, trimSide, trimDark);
+            const px = mx + ed.nx * (depth - 0.3), pz = mz + ed.nz * (depth - 0.3);
+            for (const sd of [-0.42, 0.42]) {
+              addPrism(roofDetailBatch, px + tx * sd * w, pz + tz * sd * w, tx, tz, ed.nx, ed.nz, 0.16, 0.16, 0.12, yc, trimDark, trimSide, trimDark, trimDark);
+            }
           }
         }
       }
@@ -1328,7 +1399,8 @@ export function buildWorld(scene, renderer, map, nav) {
 
     // ── 입체 파사드: 코너 기둥·커튼월 핀·아파트 포인트 띠·동 번호 ──
     if (!isLotte) {
-      if (!isInfill && (isShopLike || isPublic) && H >= 6.6 && bEdges.length <= 14) {
+      const wantPiers = (isShopLike || isPublic) && H >= 6.6 && bEdges.length <= 14 && (!isInfill || (H <= 21 && rnd() < 0.5));
+      if (wantPiers) {
         for (let i = 0; i < bEdges.length; i++) {
           const e1 = bEdges[i], e2 = bEdges[(i + 1) % bEdges.length];
           let nx = e1.nx + e2.nx, nz = e1.nz + e2.nz;
@@ -1445,6 +1517,19 @@ export function buildWorld(scene, renderer, map, nav) {
           });
         }
       }
+      if (isInfill && area >= 44 && H >= 6) {
+        // 인필 건물 옥상: 계단실·엘리베이터 벽체 + 실외기 박스 (가벼운 1~2개)
+        if (rnd() < 0.58) {
+          tryPlace((px, pz) => {
+            roofBox(px, pz, 1, 0, 2.2, 1.9, 0, 2.1, tint.clone().multiplyScalar(0.9), tint.clone().multiplyScalar(0.8), H);
+          });
+        }
+        if (rnd() < 0.55) {
+          tryPlace((px, pz) => {
+            roofBox(px, pz, 1, 0, 0.95, 0.46, 0, 0.64, new THREE.Color(0xd8dbdf), new THREE.Color(0xb9bec6), H);
+          });
+        }
+      }
       if (!isInfill && area > 380 && H >= 12) {
         // 기계실 펜트하우스 + 엘리베이터탑
         tryPlace((px, pz) => {
@@ -1491,6 +1576,7 @@ export function buildWorld(scene, renderer, map, nav) {
     });
     built.push(info);
     builtById.set(bi, info);
+    builtByOsmId.set(b.id, info);
   });
   const buildingColliders = colliders.slice();
 
@@ -1599,7 +1685,7 @@ export function buildWorld(scene, renderer, map, nav) {
       addPrism(roofDetailBatch, gx + tx * sd * 2.8, gz + tz * sd * 2.8, tx, tz, ux, uz, 0.72, 0.72, 0.08, 4.0, white, whiteTop, white);
     }
     addPrism(roofDetailBatch, gx, gz, tx, tz, ux, uz, 6.7, 0.8, 3.72, 4.52, white, whiteTop, white);
-    const cell = signPoiCells.get('lm-jinyang');
+    const cell = lmJinyangCell;
     if (cell) {
       signBatch.addWall({ x: gx - ux * 0.43, y: 4.12, z: gz - uz * 0.43 }, { x: -ux, z: -uz }, 4.3, 0.68, cell, 0xffffff, 1);
       signBatch.addWall({ x: gx + ux * 0.43, y: 4.12, z: gz + uz * 0.43 }, { x: ux, z: uz }, 4.3, 0.68, cell, 0xffffff, 1);
@@ -1674,8 +1760,8 @@ export function buildWorld(scene, renderer, map, nav) {
       let gx = Math.floor((mx - x0) / sx); gx = gx < 0 ? 0 : gx >= N ? N - 1 : gx;
       let gz = Math.floor((mz - z0) / sz); gz = gz < 0 ? 0 : gz >= N ? N - 1 : gz;
       const b = B[gz * N + gx];
-      for (let k = 0; k < 9; k++) { b.pos.push(P[i9 + k]); b.nor.push(Nn[i9 + k]); }
-      for (let k = 0; k < 6; k++) { b.uv.push(U[i6 + k]); b.col.push(C[i6 + k]); }
+      for (let k = 0; k < 9; k++) { b.pos.push(P[i9 + k]); b.nor.push(Nn[i9 + k]); b.col.push(C[i9 + k]); }
+      for (let k = 0; k < 6; k++) { b.uv.push(U[i6 + k]); }
     }
     for (const b of B) {
       if (!b.pos.length) continue;
@@ -1731,124 +1817,111 @@ export function buildWorld(scene, renderer, map, nav) {
     group.add(m);
   }
 
-  // ── 실제 POI 이름 간판 + 상점 진열창 ────────────────────────────
-  function nearestEdgeOfBuilding(b, px, pz) {
-    let best = null;
-    for (const ed of b.edges) {
-      const dx = ed.q[0] - ed.p[0], dz = ed.q[1] - ed.p[1];
-      const L2 = dx * dx + dz * dz || 1;
-      let t = ((px - ed.p[0]) * dx + (pz - ed.p[1]) * dz) / L2;
-      t = clamp(t, 0, 1);
-      const x = ed.p[0] + dx * t, z = ed.p[1] + dz * t;
-      const d = Math.hypot(px - x, pz - z);
-      if (!best || d < best.d) best = { d, x, z, ed, t };
-    }
-    return best;
+  // ── 사실 기반 건물 간판 (OSM에서 검증된 실제 상호·건물명만) ─────────
+  // · map.signs: POI가 실제로 들어 있는 OSM 건물(인필 제외)에 1:1로 매칭된 간판 목록
+  // · 간판 텍스트는 OSM name/name:ko·OSM 건물명에서만 온다 — 지어낸 간판 0개
+  // · 한 건물에 여러 간판이 있으면 도로에 면한 파사드에 좌→우로 겹치지 않게 배치
+  const signsByBid = new Map();
+  for (const sg of signEntries) {
+    let arr = signsByBid.get(sg.bid);
+    if (!arr) { arr = []; signsByBid.set(sg.bid, arr); }
+    arr.push(sg);
   }
-  function nearestBuilding(px, pz, maxDist) {
-    let best = null;
-    for (const b of colliders) {
-      const dd = Math.hypot(b.cx - px, b.cz - pz) - b.rad;
-      if (dd > maxDist) continue;
-      const hit = nearestEdgeOfBuilding(b, px, pz);
-      if (hit.d <= maxDist && (!best || hit.d < best.d)) best = { b, ...hit };
-    }
-    return best;
-  }
-
-  const usedSign = new Set();
-  signPois.forEach((p, i) => {
-    if (p.px === undefined) return;
-    // 픽업 상점은 인도 위 전용 3D 매장 건물과 큰 간판을 따로 가지므로 건물 벽면 간판은 생략
-    if (p.fx !== undefined) return;
-    const cell = poiAtlas.cells[i];
-    const hit = nearestBuilding(p.px, p.pz, 75);
-    if (!hit) return;
-    const b = hit.b;
-    const ed = hit.ed;
-    const info = builtById.get(b.id);
-    const out = { x: ed.nx, z: ed.nz };
-    const dx = ed.q[0] - ed.p[0], dz = ed.q[1] - ed.p[1];
-    const L = ed.L;
-    const t = clamp(hit.t, 0.5 / L, 1 - 0.5 / L);
-    const px = ed.p[0] + dx * t, pz = ed.p[1] + dz * t;
-    const isBig = !!(info && (info.isLotte || info.isPublic || info.isApt));
-    const w = Math.min(L * 0.62, Math.max(4.0, Math.min(7.2, p.name.length * 0.82)));
-    if (info && info.isLotte) {
-      // 몰 전면 간판은 입구 캐노피 위에 절제된 크기로
-      signBatch.addWall({ x: px + out.x * 0.22, y: 7.0, z: pz + out.z * 0.22 }, out, Math.min(L * 0.22, 8.0), 1.25, cell, 0xffffff, 1);
-    } else {
-      const y = isBig ? 4.9 : 3.72;
-      const hSign = isBig ? 1.15 : 0.95;
-      signBatch.addWall({ x: px + out.x * 0.16, y, z: pz + out.z * 0.16 }, out, w, hSign, cell, 0xffffff, 0.98);
-      if (b.h > 4.2 && !isBig) {
-        const sc = storeAtlas.cells[Math.floor(rnd() * storeAtlas.cells.length)];
-        storeBatch.addWall({ x: px + out.x * 0.105, y: 1.72, z: pz + out.z * 0.105 }, out, Math.min(L * 0.78, 10.5), 2.6, sc, 0xffffff);
-      }
-    }
-    usedSign.add(b.id);
-  });
-
-  // ── 상가 건물 간판: 1층 간판 · 2층 창문 띠 간판 · 세로 돌출 간판 · 옥상 간판 ──
-  const bandStart = SIGN_BAND_START;
-  const bandCount = Math.max(1, SIGN_TEXTS.length - bandStart);
-  for (const info of built) {
-    if (!info.isShopLike) continue;
-    const H = info.H;
-    const fac = info.edgeInfo.filter((x) => x.facing && x.ed.L >= 4.5).sort((a, b) => b.ed.L - a.ed.L);
-    if (!fac.length) continue;
-    const maxEdges = Math.min(fac.length, 2);
-    const hasPoiSign = usedSign.has(info.bi);
-    for (let q = 0; q < maxEdges; q++) {
-      const ed = fac[q].ed;
+  const SIGN_PRIO = { building: 0, public: 1, edu: 1, culture: 1, health: 1, service: 1, sport: 1, food: 2, mart: 2, shop: 2 };
+  const signW = (nm) => clamp(1.5 + nm.length * 0.44, 2.2, 6.2);
+  const STORE_CELLS_BY_KIND = {
+    food: [3, 6, 7, 12],
+    mart: [0, 1, 4, 11, 15],
+    shop: [15, 1],
+  };
+  const storeCellFor = (kind) => {
+    const list = STORE_CELLS_BY_KIND[kind] || STORE_CELLS_BY_KIND.shop;
+    return list[Math.floor(rnd() * list.length)];
+  };
+  let wallSignCount = 0;
+  if (lmLotteCell) {
+    // 롯데몰 진주점: 기존 랜드마크 파사드 위에 절제된 몰 이름 간판 1개
+    const info = built.find((x) => x.isLotte);
+    if (info) {
+      const fac = info.edgeInfo.filter((x) => x.facing && x.ed.L >= 16).sort((a, b) => b.ed.L - a.ed.L);
+      const ed = (fac[0] || info.edgeInfo.slice().sort((a, b) => b.ed.L - a.ed.L)[0]).ed;
       const L = ed.L;
       const tx = (ed.q[0] - ed.p[0]) / L, tz = (ed.q[1] - ed.p[1]) / L;
-      const midx = ed.p[0] + tx * L * 0.5, midz = ed.p[1] + tz * L * 0.5;
-      const out = { x: ed.nx, z: ed.nz };
-      if (!hasPoiSign && q === 0 && rnd() < 0.7) {
-        const cell = signAtlas.cells[Math.floor(rnd() * bandStart)];
-        signBatch.addWall({ x: midx + out.x * 0.15, y: 3.72, z: midz + out.z * 0.15 }, out, Math.min(L * 0.5, 4.8), 0.92, cell, 0xffffff, 0.95);
+      const w = Math.min(L * 0.24, 8.0);
+      const px = ed.p[0] + tx * L * 0.5 + ed.nx * 0.2, pz = ed.p[1] + tz * L * 0.5 + ed.nz * 0.2;
+      signBatch.addWall({ x: px, y: 7.0, z: pz }, { x: ed.nx, z: ed.nz }, w, 1.25, lmLotteCell, 0xffffff, 1);
+      wallSignCount++;
+    }
+  }
+  for (const [bid, list] of signsByBid) {
+    const info = builtByOsmId.get(bid);
+    if (!info || info.isJinyang || info.isLotte) continue; // 진양고는 교문·현판, 롯데몰은 전용 사인
+    // 간판면: 'facing' 플래그는 도로에서 9.5m 넘게 후퇴한 건물에서 전부 false가 되므로,
+    // 각 변 중점에서 도로까지의 실제 거리(roadClear)가 가장 가까운 면(±6m)을 우선 선택한다.
+    const edgeCand = info.edgeInfo
+      .filter((x) => x.ed.L >= 4.2)
+      .map((x) => {
+        const ed = x.ed;
+        const mx = (ed.p[0] + ed.q[0]) / 2 + ed.nx * 1.2;
+        const mz = (ed.p[1] + ed.q[1]) / 2 + ed.nz * 1.2;
+        return { ed, rd: roadClear(mx, mz), L: ed.L };
+      })
+      .sort((a, b) => (a.rd - b.rd) || (b.L - a.L));
+    if (!edgeCand.length) continue;
+    const edgesUse = edgeCand.filter((x) => x.rd <= edgeCand[0].rd + 6).slice(0, 3).map((x) => ({ ed: x.ed }));
+    const ordered = list.slice().sort((a, b) => {
+      const pa = SIGN_PRIO[a.kind] ?? 3, pb = SIGN_PRIO[b.kind] ?? 3;
+      if (pa !== pb) return pa - pb;
+      return b.name.length - a.name.length; // 긴 이름은 앞쪽 넓은 자리에
+    });
+    let overlayKind = null;
+    const items = ordered
+      .map((sg) => ({ sg, cell: signCellByName(sg.name), w: Math.min(signW(sg.name), 6.2) }))
+      .filter((it) => !!it.cell);
+    const GAP = 0.9;
+    let itemIdx = 0;
+    for (let eIdx = 0; eIdx < edgesUse.length && itemIdx < items.length; eIdx++) {
+      const ed = edgesUse[eIdx].ed;
+      const group = [];
+      let total = 0;
+      while (itemIdx < items.length && group.length < 3) {
+        const it = items[itemIdx];
+        const w = Math.min(it.w, ed.L - 0.8);
+        const add = w + (group.length ? GAP : 0);
+        if (w < 1.9 || total + add > ed.L - 0.8) break;
+        group.push({ sg: it.sg, cell: it.cell, w });
+        total += add;
+        itemIdx++;
       }
-      if (!hasPoiSign && q === 0 && rnd() < 0.3) {
-        const sc = storeAtlas.cells[Math.floor(rnd() * storeAtlas.cells.length)];
-        storeBatch.addWall({ x: midx + out.x * 0.105, y: 1.72, z: midz + out.z * 0.105 }, out, Math.min(L * 0.72, 10), 2.55, sc, 0xffffff);
-      }
-      if (H >= 8.8 && rnd() < 0.8) {
-        const nBand = Math.max(1, Math.min(3, Math.floor(L / 6.2)));
-        for (let k = 0; k < nBand; k++) {
-          const t = (k + 0.5) / nBand;
-          const bw = Math.min(4.6, (L / nBand) * 0.82);
-          const px = ed.p[0] + tx * L * t + ed.nx * 0.17;
-          const pz = ed.p[1] + tz * L * t + ed.nz * 0.17;
-          const cell = signAtlas.cells[bandStart + Math.floor(rnd() * bandCount)];
-          signBatch.addWall({ x: px, y: 6.05, z: pz }, out, bw, 1.25, cell, 0xffffff, 0.96);
-        }
-      }
-      if (H >= 10 && rnd() < 0.55) {
-        const vcell = vertAtlas.cells[Math.floor(rnd() * vertAtlas.cells.length)];
-        const side = q === 0 ? 1 : -1;
-        const bu = side * (L / 2 - 0.35);
-        const bxp = midx + tx * bu + ed.nx * 0.58, bzp = midz + tz * bu + ed.nz * 0.58;
-        const bh = Math.min(5.0, H - 5.6);
-        if (bh > 2.4) {
-          const by = 5.5 + bh / 2;
-          bladeBatch.addWall({ x: bxp + tx * 0.05, y: by, z: bzp + tz * 0.05 }, { x: tx, z: tz }, 0.95, bh, vcell, 0xffffff);
-          bladeBatch.addWall({ x: bxp - tx * 0.05, y: by, z: bzp - tz * 0.05 }, { x: -tx, z: -tz }, 0.95, bh, vcell, 0xffffff);
-        }
+      if (!group.length) continue;
+      // 그룹을 파사드 가운데에 정렬 배치 (간판 1개면 정중앙)
+      let cursor = (ed.L - total) / 2;
+      for (const it of group) {
+        const sg = it.sg;
+        const isBuilding = sg.kind === 'building';
+        const t = (cursor + it.w / 2) / ed.L;
+        const px = ed.p[0] + (ed.q[0] - ed.p[0]) * t;
+        const pz = ed.p[1] + (ed.q[1] - ed.p[1]) * t;
+        const out = { x: ed.nx, z: ed.nz };
+        const y = isBuilding ? (info.H >= 7.6 ? Math.min(info.H - 1.15, 5.45) : 3.62) : 3.56;
+        const hSign = isBuilding ? 1.0 : 0.82;
+        signBatch.addWall({ x: px + out.x * 0.17, y, z: pz + out.z * 0.17 }, out, it.w, hSign, it.cell, 0xffffff, 0.97);
+        cursor += it.w + GAP;
+        wallSignCount++;
+        if (!isBuilding && (sg.kind === 'food' || sg.kind === 'mart' || sg.kind === 'shop')) overlayKind = sg.kind;
       }
     }
-    if (H >= 10 && H <= 24 && (info.name || rnd() < 0.3)) {
-      const ed = fac[0].ed;
+    // 간판이 있는 가게 건물: 가장 긴 도로면 1층에 업종에 맞는 무문자 진열창 1개
+    if (overlayKind) {
+      const ed = edgesUse[0].ed;
       const L = ed.L;
-      const tx = (ed.q[0] - ed.p[0]) / L, tz = (ed.q[1] - ed.p[1]) / L;
-      const cell = signAtlas.cells[Math.floor(rnd() * bandStart)];
-      const w = Math.min(L * 0.4, 6.6);
-      const px = ed.p[0] + tx * L * 0.5 + ed.nx * 0.3, pz = ed.p[1] + tz * L * 0.5 + ed.nz * 0.3;
-      const dc = info.trimDark;
-      addPrism(roofDetailBatch, px - tx * w * 0.32, pz - tz * w * 0.32, tx, tz, ed.nx, ed.nz, 0.14, 0.14, H, H + 1.1, dc, dc, dc);
-      addPrism(roofDetailBatch, px + tx * w * 0.32, pz + tz * w * 0.32, tx, tz, ed.nx, ed.nz, 0.14, 0.14, H, H + 1.1, dc, dc, dc);
-      signBatch.addWall({ x: px, y: H + 1.75, z: pz }, { x: ed.nx, z: ed.nz }, w, 1.45, cell, 0xffffff, 0.96);
-      signBatch.addWall({ x: px - ed.nx * 0.03, y: H + 1.75, z: pz - ed.nz * 0.03 }, { x: -ed.nx, z: -ed.nz }, w, 1.45, cell, 0xd8d8d8, 0.9);
+      const w = Math.min(L * 0.72, 9.5);
+      if (w >= 2.4) {
+        const cx = ed.p[0] + (ed.q[0] - ed.p[0]) * 0.5 + ed.nx * 0.11;
+        const cz = ed.p[1] + (ed.q[1] - ed.p[1]) * 0.5 + ed.nz * 0.11;
+        const sc = storeAtlas.cells[storeCellFor(overlayKind)];
+        storeBatch.addWall({ x: cx, y: 1.72, z: cz }, { x: ed.nx, z: ed.nz }, w, 2.6, sc, 0xffffff);
+      }
     }
   }
 
@@ -2171,7 +2244,7 @@ export function buildWorld(scene, renderer, map, nav) {
 
   const signMat = new THREE.MeshBasicMaterial({ map: poiAtlas.tex, vertexColors: true, fog: true });
   const storeMat = new THREE.MeshBasicMaterial({ map: storeAtlas.tex, vertexColors: true, fog: true });
-  const bladeMat = new THREE.MeshBasicMaterial({ map: vertAtlas.tex, vertexColors: true, side: THREE.DoubleSide, fog: true });
+  const bladeMat = new THREE.MeshBasicMaterial({ map: poiAtlas.tex, vertexColors: true, side: THREE.DoubleSide, fog: true });
   const busAdMat = new THREE.MeshBasicMaterial({ map: busAdAtlas.tex, vertexColors: true, fog: true });
   if (signBatch.pos.length) {
     const m = new THREE.Mesh(signBatch.build(), signMat);
