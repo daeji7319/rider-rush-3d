@@ -548,14 +548,18 @@ export function makeBrandAtlas() {
   // 5: 진주종합경기장
   {
     const [x0, y0] = xy(5);
-    g.font = `900 78px ${KFONT}`;
+    // 왼쪽 이웃 셀(4: 중진공) 글자가 넘어온 부분을 지우고 이 셀만 그린다
+    g.clearRect(x0, y0, CW, CH);
+    // 78px이면 546px로 셀 폭(512px)을 넘어 양끝 글자가 잘리므로 64px(448px)로 맞춘다
+    g.font = `900 64px ${KFONT}`;
     g.fillStyle = '#ffffff';
     g.fillText('진주종합경기장', x0 + CW / 2, y0 + CH / 2 + 4);
   }
   // 6: JINJU STADIUM
   {
     const [x0, y0] = xy(6);
-    g.font = `800 66px ${KFONT}`;
+    // 66px이면 513px로 셀 폭을 넘으므로 58px(451px)로 맞춘다
+    g.font = `800 58px ${KFONT}`;
     g.fillStyle = '#ffffff';
     g.fillText('JINJU STADIUM', x0 + CW / 2, y0 + CH / 2 + 4);
   }

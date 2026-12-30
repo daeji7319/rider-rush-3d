@@ -1144,13 +1144,16 @@ export function buildLandmarkExtras(ctx) {
           const nL = [Math.cos((f0 + f1) / 2) / ARX, Math.sin((f0 + f1) / 2) / ARZ];
           const nl = Math.hypot(nL[0], nL[1]) || 1;
           const nw = F.v(nL[0] / nl, nL[1] / nl);
-          // phi 감소 방향이 외부에서 볼 때 좌→우 (글자가 뒤집히지 않게 p1=왼쪽, p0=오른쪽)
+          // phi 감소 방향이 외부에서 볼 때 좌→우 (p1=왼쪽, p0=오른쪽)
+          // k=0 세그먼트가 외부에서 볼 때 가장 오른쪽이므로 좌→우 = k 감소 방향으로 U를 매긴다.
+          // (기존에는 k 증가 방향·세그먼트 안 U가 모두 뒤집혀 간판이 거울상으로 보였음)
           const off = 0.27;
           const a = [p1[0] + nw[0] * off, y - h / 2, p1[1] + nw[1] * off];
           const b = [p0[0] + nw[0] * off, y - h / 2, p0[1] + nw[1] * off];
-          const u0 = cell.u0 + ((cell.u1 - cell.u0) * k) / SEG, u1 = cell.u0 + ((cell.u1 - cell.u0) * (k + 1)) / SEG;
+          const du = (cell.u1 - cell.u0) / SEG;
+          const uL = cell.u0 + du * (SEG - 1 - k), uR = cell.u0 + du * (SEG - k);
           q4(brandBatch, [a, b, [b[0], y + h / 2, b[2]], [a[0], y + h / 2, a[2]]], col, [nw[0], 0, nw[1]],
-            [[u1, cell.v0], [u0, cell.v0], [u0, cell.v1], [u1, cell.v1]]);
+            [[uL, cell.v0], [uR, cell.v0], [uR, cell.v1], [uL, cell.v1]]);
         }
       };
       signArc(90, 24, 12.9, 6.0, BC[5], 0xffffff);
