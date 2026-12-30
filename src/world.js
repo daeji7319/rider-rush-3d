@@ -23,6 +23,7 @@ import {
   makeBusAdAtlas,
   makeGrateTex,
 } from './textures.js';
+import { landmarkKindOf, LM_HEIGHT, buildLandmarkExtras } from './landmarks.js';
 import {
   polyInset,
   makeEdges,
@@ -1173,7 +1174,8 @@ export function buildWorld(scene, renderer, map, nav) {
     const kind = b.kind || 'yes';
     const isLotte = name.includes('롯데몰');
     const isJinyang = kind === 'school' && Math.hypot(cx - JINYANG[0], cz - JINYANG[1]) < 34;
-    const H = isLotte ? Math.max(30, b.h) : b.h;
+    const lmKind = landmarkKindOf(b);
+    const H = isLotte ? Math.max(30, b.h) : (lmKind && LM_HEIGHT[lmKind] ? LM_HEIGHT[lmKind] : b.h);
     const isApt = kind === 'apartments' || kind === 'dormitory' || (kind === 'yes' && H >= 26 && /^\d+$/.test(name));
     const isSchool = kind === 'school' || kind === 'kindergarten' || kind === 'university';
     const isPublic = kind === 'public';
@@ -1229,7 +1231,7 @@ export function buildWorld(scene, renderer, map, nav) {
 
     // 포디움 + 셋백 타워
     let towerPoly = poly, towerEdges = bEdges, Hp = 0, podiumPerim = 0;
-    const canSetback = !isLotte && !isJinyang && !isApt && !isSchool && area >= 420 && H >= 12;
+    const canSetback = !isLotte && !isJinyang && !isApt && !isSchool && !lmKind && area >= 420 && H >= 12;
     if (canSetback) {
       const d = 1.3 + rnd() * 0.8;
       const hp = clamp(Math.round((isPublic ? 9.6 : 7.6) / 3.3) * 3.3, 3.3, H - 3.3);
@@ -1280,7 +1282,7 @@ export function buildWorld(scene, renderer, map, nav) {
     }
 
     // ── 수평 코니스·상단 캡 ──
-    if (!isLotte) {
+    if (!isLotte && !lmKind) {
       if (H >= 4) addCorniceRing(roofDetailBatch, towerEdges, H - 0.34, H, 0.2, trimSide, trimTop, trimDark);
       if (H >= 6.4) {
         if (isApt) addCorniceRing(roofDetailBatch, bEdges, 4.12, 4.4, 0.22, new THREE.Color(0x6c6c6c), new THREE.Color(0x8a8a88), new THREE.Color(0x3e3e40));
@@ -1308,7 +1310,7 @@ export function buildWorld(scene, renderer, map, nav) {
     const shopTheme = shopThemes[Math.floor(rnd() * shopThemes.length)];
     const officeTheme = [9, 10, 11, 20];
     let lastCi = -1;
-    if (!isLotte && H >= 3.0 && !isSmallUtil && area >= 24) {
+    if (!isLotte && !lmKind && H >= 3.0 && !isSmallUtil && area >= 24) {
       const gTop = Math.min(isApt ? 4.4 : 4.2, H - 0.05);
       if (gTop > 2.4) {
         groundDone = true;
@@ -1398,7 +1400,7 @@ export function buildWorld(scene, renderer, map, nav) {
     }
 
     // ── 입체 파사드: 코너 기둥·커튼월 핀·아파트 포인트 띠·동 번호 ──
-    if (!isLotte) {
+    if (!isLotte && !lmKind) {
       const wantPiers = (isShopLike || isPublic) && H >= 6.6 && bEdges.length <= 14 && (!isInfill || (H <= 21 && rnd() < 0.5));
       if (wantPiers) {
         for (let i = 0; i < bEdges.length; i++) {
@@ -1461,7 +1463,7 @@ export function buildWorld(scene, renderer, map, nav) {
     }
 
     // ── 옥상 디테일: 난간(패러펫) · 물탱크 · 실외기 · 계단실 · 펜트하우스 ──
-    if (H >= 3 && bEdges.length) {
+    if (H >= 3 && bEdges.length && !lmKind) {
       const pH = 0.46, pT = 0.2;
       const cPar = tint.clone().multiplyScalar(0.98);
       const cParIn = tint.clone().multiplyScalar(0.8);
@@ -1564,8 +1566,8 @@ export function buildWorld(scene, renderer, map, nav) {
     }
 
     const info = {
-      bi, kind, name, poly, edges: bEdges, edgeInfo, cx, cz, minX, maxX, minZ, maxZ, area, H,
-      styleIdx, isLotte, isJinyang, isApt, isSchool, isPublic, isShopLike, isHouse,
+      bi, id: b.id, kind, name, poly, edges: bEdges, edgeInfo, cx, cz, minX, maxX, minZ, maxZ, area, H,
+      styleIdx, isLotte, isJinyang, lmKind, isApt, isSchool, isPublic, isShopLike, isHouse,
       tint, trimSide, trimTop, trimDark, groundDone,
     };
     colliders.push({
@@ -1735,6 +1737,12 @@ export function buildWorld(scene, renderer, map, nav) {
     if (info.isLotte) buildLotteMall(info);
     else if (info.isJinyang) buildJinyang(info);
   }
+  // 랜드마크 디테일 확장(진주종합경기장·LH 타워·KOEN·KTL·중진공·승강기안전공단·국토안전관리원·
+  // 국방기술품질원·충무공동 행정복지센터·복합혁신센터·진양고 운동장·롯데몰 루프)
+  const lmExtra = buildLandmarkExtras({
+    group, map, built, roadClear, roofCylinder, lotTrees, rnd,
+    signBatch, roofDetailBatch, lotBatch, signCellByName,
+  });
 
   function finishMesh(batch, mats, castShadow) {
     const g = batch.build();
@@ -1855,7 +1863,7 @@ export function buildWorld(scene, renderer, map, nav) {
   }
   for (const [bid, list] of signsByBid) {
     const info = builtByOsmId.get(bid);
-    if (!info || info.isJinyang || info.isLotte) continue; // 진양고는 교문·현판, 롯데몰은 전용 사인
+    if (!info || info.isJinyang || info.isLotte || info.lmKind) continue; // 진양고·롯데몰·랜드마크 확장은 전용 사인
     // 간판면: 'facing' 플래그는 도로에서 9.5m 넘게 후퇴한 건물에서 전부 false가 되므로,
     // 각 변 중점에서 도로까지의 실제 거리(roadClear)가 가장 가까운 면(±6m)을 우선 선택한다.
     const edgeCand = info.edgeInfo
@@ -3508,6 +3516,7 @@ export function buildWorld(scene, renderer, map, nav) {
     }
     rain.visible = p.rain > 0.01;
     rainMat.uniforms.uOpacity.value = 0.42 * p.rain;
+    if (lmExtra) lmExtra.applyPreset(p);
     return p;
   }
 
@@ -3587,6 +3596,8 @@ export function buildWorld(scene, renderer, map, nav) {
     start: map.meta.start,
     mapMeta: map.meta,
     attribution: map.meta.attribution,
+    landmarkTriangles: lmExtra ? lmExtra.triangles : 0,
+    landmarkCheck: () => (lmExtra ? lmExtra.check(roadClear) : null),
     collideCircle,
     applyPreset,
     setTarget,
