@@ -33,6 +33,7 @@ export function createGame(ctx) {
       if (PRESETS[d.preset]) out.preset = d.preset;
       if (d.camera === 'first' || d.camera === 'third') out.camera = d.camera;
       if (typeof d.totalEarned === 'number') out.totalEarned = Math.max(0, d.totalEarned);
+      out.dispatchEnabled = d.dispatchEnabled !== false; // 기본값은 배차 받기(ON)
       return out;
     } catch (e) {
       return base;
@@ -59,6 +60,11 @@ export function createGame(ctx) {
     preset: save.preset || 'rain',
     tagTimer: 0,
     lastOfferTick: -1,
+    dispatchEnabled: save.dispatchEnabled !== false,
+    mapOpen: false,
+    pin: null,        // 확대 지도에서 찍은 내비 목적지 핀
+    pinRoute: null,
+    pinProgress: null,
   };
 
   // DOM
@@ -100,6 +106,9 @@ export function createGame(ctx) {
     btnGarage: $('btnGarage'),
     btnGarageClose: $('btnGarageClose'),
     btnMute: $('btnMute'),
+    btnDispatch: $('btnDispatch'),
+    dispatchMain: $('dispatchMain'),
+    dispatchSub: $('dispatchSub'),
     camBtnLabel: $('camBtnLabel'),
     startBalance: $('startBalance'),
     startVehicle: $('startVehicle'),
@@ -191,6 +200,19 @@ export function createGame(ctx) {
     } else if (G.phase === 'receipt') {
       target = '정산 완료';
       distTxt = '다음 배차 준비';
+    } else if (G.pin) {
+      target = '목적지 · 내 핀';
+      const pp = G.pinProgress;
+      if (pp) {
+        turn = pp.turn;
+        distTxt = (turn === 'arrive' ? '' : fmtDist(pp.dist) + ' · ') + TURN_LABEL[turn];
+        if (turn === 'left') iconDeg = -90;
+        else if (turn === 'right') iconDeg = 90;
+        else if (turn === 'arrive') iconChar = '◎';
+      } else {
+        turn = 'straight';
+        distTxt = '경로 안내';
+      }
     }
     const key = turn + '|' + distTxt + '|' + target + '|' + iconDeg + iconChar;
     if (key === lastPhone) return;
@@ -205,6 +227,9 @@ export function createGame(ctx) {
 
   // ── 배차 생성 (실제 OSM POI 이름·좌표 사용) ─────────────────
   function makeOffer() {
+    // 배차 안받기 상태에서는 어떤 경로로도 새 배차 제안을 만들지 않는다
+    if (!G.dispatchEnabled) return false;
+    if (G.phase !== 'wait') return false;
     const s = player.state;
     let pick = null;
     for (let attempt = 0; attempt < 50; attempt++) {
@@ -251,6 +276,7 @@ export function createGame(ctx) {
     el.offerTags.innerHTML = tags;
     el.offer.classList.remove('hidden');
     G.lastOfferTick = -1;
+    return true;
   }
 
   function updateOfferCard() {
@@ -303,8 +329,8 @@ export function createGame(ctx) {
     hideOffer();
     audio.decline();
     G.phase = 'wait';
-    G.nextOfferAt = G.time + (auto ? 2.0 : 3.5);
-    if (auto) toast('배차 시간 초과 — 다음 배차를 기다립니다', '');
+    G.nextOfferAt = G.dispatchEnabled ? G.time + (auto ? 2.0 : 3.5) : Infinity;
+    if (auto && G.dispatchEnabled) toast('배차 시간 초과 — 다음 배차를 기다립니다', '');
   }
 
   function setRouteTo(poi) {
@@ -390,7 +416,110 @@ export function createGame(ctx) {
     G.receipt = null;
     G.paused = false;
     G.phase = 'wait';
-    G.nextOfferAt = G.time + 1.6;
+    G.nextOfferAt = G.dispatchEnabled ? G.time + 1.6 : Infinity;
+    if (G.pin) recomputePinRoute();
+  }
+
+  // ── 배차 받기 / 안받기 토글 ───────────────────────────────────
+  function updateDispatchUI() {
+    if (!el.btnDispatch) return;
+    const on = G.dispatchEnabled;
+    el.btnDispatch.classList.toggle('on', on);
+    el.btnDispatch.classList.toggle('off', !on);
+    el.btnDispatch.setAttribute('aria-pressed', String(on));
+    el.btnDispatch.setAttribute('aria-label', on ? '배차 받기 켜짐 — 누르면 배차 안받기' : '배차 안받기 꺼짐 — 누르면 배차 받기');
+    if (el.dispatchMain) el.dispatchMain.textContent = on ? '배차 받기' : '배차 안받기';
+    if (el.dispatchSub) el.dispatchSub.textContent = on ? 'ON · 받는 중' : 'OFF · 멈춤';
+    if (el.btnNext) el.btnNext.textContent = on ? '다음 배차 받기' : '확인 (배차 OFF)';
+  }
+  function setDispatchEnabled(on, silent = false) {
+    on = !!on;
+    if (G.dispatchEnabled === on) {
+      updateDispatchUI();
+      return;
+    }
+    G.dispatchEnabled = on;
+    save.dispatchEnabled = on;
+    persist();
+    if (!on) {
+      // 진행 중인 배차 제안은 즉시 닫고, 다시 켤 때까지 새 제안을 예약하지 않는다
+      if (G.phase === 'offer') {
+        hideOffer();
+        audio.decline();
+        G.phase = 'wait';
+      }
+      G.nextOfferAt = Infinity;
+      if (!silent) toast('배차 안받기 — 다시 켤 때까지 새 배차 없음', '', 3200);
+    } else {
+      if (G.phase === 'wait') G.nextOfferAt = G.time + 1.2;
+      if (!silent) toast('배차 받기 시작 — 곧 새 배차가 도착합니다', 'good');
+    }
+    updateDispatchUI();
+    updatePhoneHud();
+  }
+  function toggleDispatch() {
+    setDispatchEnabled(!G.dispatchEnabled);
+  }
+
+  // ── 확대 지도 핀 · 내비 목적지 · 이동 ─────────────────────────
+  function recomputePinRoute() {
+    if (!G.pin) { G.pinRoute = null; G.pinProgress = null; return; }
+    const s = player.state;
+    G.pinRoute = nav.buildRoute(s.x, s.z, G.pin.x, G.pin.z);
+    G.pinProgress = nav.routeProgress(G.pinRoute, s.x, s.z, 0);
+  }
+  function setNavigationPin(pin, silent = false) {
+    if (G.order) return false;
+    if (!pin || !Number.isFinite(pin.x) || !Number.isFinite(pin.z)) return false;
+    G.pin = {
+      x: pin.x, z: pin.z,
+      rawX: Number.isFinite(pin.rawX) ? pin.rawX : pin.x,
+      rawZ: Number.isFinite(pin.rawZ) ? pin.rawZ : pin.z,
+      road: pin.road || '도로', e: pin.e, da: pin.da,
+    };
+    recomputePinRoute();
+    if (!silent) toast(`내비 목적지 설정 · ${G.pin.road} (${fmtDist(G.pinRoute.length)})`, 'good');
+    updatePhoneHud();
+    return true;
+  }
+  function clearNavigationPin(silent = false) {
+    const had = !!G.pin;
+    G.pin = null;
+    G.pinRoute = null;
+    G.pinProgress = null;
+    updatePhoneHud();
+    if (had && !silent) toast('핀 목적지를 취소했습니다', '');
+  }
+  function teleportToPin() {
+    // 배달 수락 전 자유 주행(wait)일 때만 안전하게 이동한다
+    if (G.phase !== 'wait' || G.order || !G.pin) return false;
+    const e = nav.edges[G.pin.e];
+    if (!e) return false;
+    const da = clamp(Number.isFinite(G.pin.da) ? G.pin.da : 0, 0, e.len);
+    const pt = nav.sampleEdge(e.i, da, 1);
+    const off = e.lane && Number.isFinite(e.lane.laneCenter) ? e.lane.laneCenter : 1.5;
+    // 진행 방향 오른쪽 차로에 안전하게 선다
+    const x = pt.x + Math.cos(pt.heading) * off;
+    const z = pt.z - Math.sin(pt.heading) * off;
+    const prevEnergy = player.state.energy;
+    player.reset(x, z, pt.heading);
+    player.state.energy = prevEnergy; // 이동으로 배터리가 충전되지 않게 유지
+    G.segIdx = 0;
+    if (G.pin) recomputePinRoute();
+    if (typeof G.onTeleport === 'function') G.onTeleport();
+    toast('핀 위치로 이동했습니다', 'good');
+    updateHud();
+    return { x, z, heading: pt.heading };
+  }
+  function setMapOpen(open) {
+    open = !!open;
+    if (open) {
+      if (G.phase === 'title' || G.paused || G.phase === 'receipt') return false;
+      G.mapOpen = true;
+    } else {
+      G.mapOpen = false;
+    }
+    return true;
   }
 
   // ── 위반 · 충돌 콜백 ───────────────────────────────────────────
@@ -549,8 +678,11 @@ export function createGame(ctx) {
     player.applyPreset(world.preset);
     G.phase = 'wait';
     G.time = 0;
-    G.nextOfferAt = 1.4;
+    G.nextOfferAt = G.dispatchEnabled ? 1.4 : Infinity;
     G.paused = false;
+    G.mapOpen = false;
+    clearNavigationPin(true);
+    updateDispatchUI();
     updateChips();
     updateHud();
     toast('왼손 조향 · 오른손 가속/브레이크 · 배차가 오면 수락!', '', 3600);
@@ -558,10 +690,10 @@ export function createGame(ctx) {
 
   // ── 메인 틱 ────────────────────────────────────────────────────
   function tick(dt, input) {
-    if (G.phase === 'title' || G.paused) return;
+    if (G.phase === 'title' || G.paused || G.mapOpen) return;
     G.time += dt;
 
-    if (G.phase === 'wait' && G.time >= G.nextOfferAt) {
+    if (G.phase === 'wait' && G.dispatchEnabled && G.time >= G.nextOfferAt) {
       makeOffer();
     }
     if (G.phase === 'offer') {
@@ -593,6 +725,14 @@ export function createGame(ctx) {
       }
     }
 
+    // 확대 지도에서 지정한 핀 목적지까지의 내비 진행 (배달 중에는 배달 경로가 우선)
+    if (!G.order && G.phase !== 'receipt' && G.pin && G.pinRoute) {
+      const s = player.state;
+      if (G.pinRoute.poly.length < 2) G.pinRoute = nav.buildRoute(s.x, s.z, G.pin.x, G.pin.z);
+      const pp = nav.routeProgress(G.pinRoute, s.x, s.z, G.pinProgress ? G.pinProgress.segIdx : 0);
+      G.pinProgress = pp;
+    }
+
     updateHud();
   }
 
@@ -600,20 +740,42 @@ export function createGame(ctx) {
   function getNavState() {
     const s = player.state;
     let target = null;
+    let route = null;
     if (G.order) {
       const poi = G.phase === 'toPickup' || G.phase === 'pickup' ? G.order.shop : G.order.drop;
       target = { x: poi.x, z: poi.z, kind: G.phase === 'toPickup' || G.phase === 'pickup' ? 'pickup' : 'drop' };
+      route = G.route && G.phase !== 'pickup' ? G.route.poly : null;
+    } else if (G.pin && G.pinRoute) {
+      target = { x: G.pin.x, z: G.pin.z, kind: 'pin' };
+      route = G.pinRoute.poly;
     }
     return {
       px: s.x,
       pz: s.z,
       heading: s.heading,
       speed: s.speed,
-      route: G.route && G.phase !== 'pickup' ? G.route.poly : null,
+      route,
       target,
       signalState: (nodeIdx) => traffic.signalState(nodeIdx),
       time: G.time,
       active: G.phase !== 'title',
+    };
+  }
+
+  // 확대 지도가 그릴 상태(픽업·배달 양쪽 핀, 핀·핀 경로 포함)
+  function getMapState() {
+    const s = player.state;
+    return {
+      px: s.x, pz: s.z, heading: s.heading,
+      phase: G.phase,
+      dispatchEnabled: G.dispatchEnabled,
+      shop: G.order ? { x: G.order.shop.x, z: G.order.shop.z, name: G.order.shop.name } : null,
+      drop: G.order ? { x: G.order.drop.x, z: G.order.drop.z, name: G.order.drop.name } : null,
+      targetKind: G.order ? (G.phase === 'toPickup' || G.phase === 'pickup' ? 'pickup' : 'drop') : null,
+      orderRoute: G.route ? G.route.poly : null,
+      pin: G.pin,
+      pinRoute: G.pinRoute ? G.pinRoute.poly : null,
+      pinDist: G.pinRoute ? G.pinRoute.length : 0,
     };
   }
 
@@ -630,6 +792,13 @@ export function createGame(ctx) {
   el.btnGarage.addEventListener('click', () => openGarage());
   el.btnGarageClose.addEventListener('click', () => closeGarage());
   el.btnMute.addEventListener('click', () => toggleMute());
+  if (el.btnDispatch) {
+    el.btnDispatch.addEventListener('click', (e) => {
+      e.preventDefault();
+      audio.click();
+      toggleDispatch();
+    });
+  }
   if (el.presetBar) {
     el.presetBar.querySelectorAll('button').forEach((b) => {
       b.addEventListener('click', () => {
@@ -650,6 +819,7 @@ export function createGame(ctx) {
   if (el.presetBar) el.presetBar.querySelectorAll('button').forEach((b) => b.classList.toggle('active', b.dataset.preset === G.preset));
   refreshStartInfo();
   updateChips();
+  updateDispatchUI();
   updateHud();
 
   return {
@@ -664,12 +834,19 @@ export function createGame(ctx) {
     openGarage,
     closeGarage,
     toggleMute,
+    toggleDispatch,
+    setDispatchEnabled,
+    setNavigationPin,
+    clearNavigationPin,
+    teleportToPin,
+    setMapOpen,
     getNavState,
+    getMapState,
     updateChips,
     refreshStartInfo,
     persist,
     get paused() {
-      return G.paused;
+      return G.paused || G.mapOpen;
     },
     get phase() {
       return G.phase;

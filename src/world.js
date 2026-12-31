@@ -1244,7 +1244,7 @@ export function buildWorld(scene, renderer, map, nav) {
         podiumPerim = Math.round(podiumPerim / 12.8) * 12.8;
       }
     }
-    if (!isLotte) {
+    if (!isLotte && lmKind !== 'church') {
       if (Hp > 0) {
         emitWalls(bEdges, 0, Hp, 0);
         emitWalls(towerEdges, Hp, H, podiumPerim);
@@ -1253,16 +1253,18 @@ export function buildWorld(scene, renderer, map, nav) {
       }
     }
 
-    // 지붕
+    // 지붕 (진주화평교회는 높이가 다른 날개별 맞춤 지붕을 landmarks.js에서 직접 만든다)
     const roofCol = new THREE.Color(0x4a4f5c).lerp(tint, 0.28);
-    try {
-      const contour = towerPoly.map((p) => new THREE.Vector2(p[0], p[1]));
-      const tris = THREE.ShapeUtils.triangulateShape(contour, []);
-      for (const t of tris) {
-        const a = towerPoly[t[0]], bb = towerPoly[t[1]], c = towerPoly[t[2]];
-        roofBatch.tri([a[0], H, a[1]], [bb[0], H, bb[1]], [c[0], H, c[1]], UPV, UPV, UPV, [a[0] / 8, -a[1] / 8], [bb[0] / 8, -bb[1] / 8], [c[0] / 8, -c[1] / 8], roofCol);
-      }
-    } catch (e) {}
+    if (lmKind !== 'church') {
+      try {
+        const contour = towerPoly.map((p) => new THREE.Vector2(p[0], p[1]));
+        const tris = THREE.ShapeUtils.triangulateShape(contour, []);
+        for (const t of tris) {
+          const a = towerPoly[t[0]], bb = towerPoly[t[1]], c = towerPoly[t[2]];
+          roofBatch.tri([a[0], H, a[1]], [bb[0], H, bb[1]], [c[0], H, c[1]], UPV, UPV, UPV, [a[0] / 8, -a[1] / 8], [bb[0] / 8, -bb[1] / 8], [c[0] / 8, -c[1] / 8], roofCol);
+        }
+      } catch (e) {}
+    }
 
     const edgeInfo = bEdges.map((ed) => ({
       ed,

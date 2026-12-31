@@ -27,8 +27,9 @@ const rgb = (r, g, b) => `rgb(${Math.round(Math.max(0, Math.min(255, r)))},${Mat
 // 0 LH 다이아그리드 유리  1 LH 저층부 커튼월 로비  2 KOEN 실버 패널+청유리 띠
 // 3 KTL 커튼월+백색 핀    4 중진공 청유리+백색 루버   5 화강암+펀치창
 // 6 청유리 커튼월+백색 패널  7 진주종합경기장 외벽(전체 높이 모듈)
+// 8 진주화평교회 청록 커튼월  9 화평교회 브라운 루버  10 화평교회 회색 패널+세로 슬릿창  11 화평교회 장밋빛 화강암 타워
 export function makeLmFacadeAtlas() {
-  const CW = 512, CH = 512, COLS = 4, ROWS = 2;
+  const CW = 512, CH = 512, COLS = 4, ROWS = 3;
   const { c, g } = makeCanvas(CW * COLS, CH * ROWS);
   const { c: ce, g: ge } = makeCanvas(CW * COLS, CH * ROWS);
   ge.fillStyle = '#000000';
@@ -476,6 +477,167 @@ export function makeLmFacadeAtlas() {
     unclip();
   }
 
+  // ── 8. 진주화평교회 유리 커튼월 (모듈 2.1m × 4.2m) — 하늘을 반사하는 청록 유리 + 백색 멀리언 ──
+  {
+    const [x0, y0] = xy(8);
+    clipCell(8);
+    const gr = g.createLinearGradient(x0, y0, x0, y0 + CH);
+    gr.addColorStop(0, rgb(148, 198, 218));
+    gr.addColorStop(0.42, rgb(88, 152, 184));
+    gr.addColorStop(1, rgb(34, 82, 118));
+    g.fillStyle = gr;
+    g.fillRect(x0, y0, CW, CH);
+    // 큰 유리 2짝 (세로 멀리언은 흰 알루미늄)
+    for (let cI = 0; cI < 2; cI++) {
+      const px = x0 + cI * 256;
+      const pg = g.createLinearGradient(px, y0 + 18, px + 240, y0 + CH - 18);
+      pg.addColorStop(0, 'rgba(210,238,246,0.34)');
+      pg.addColorStop(0.45, 'rgba(120,176,198,0.12)');
+      pg.addColorStop(1, 'rgba(20,58,90,0.28)');
+      g.fillStyle = pg;
+      g.fillRect(px + 14, y0 + 18, 228, CH - 36);
+      // 사선 반사
+      g.fillStyle = 'rgba(232,248,252,0.12)';
+      g.beginPath();
+      g.moveTo(px + 30, y0 + CH); g.lineTo(px + 120, y0 + 18); g.lineTo(px + 176, y0 + 18); g.lineTo(px + 86, y0 + CH);
+      g.closePath(); g.fill();
+      litPane(px + 14, y0 + 18, 228, CH - 36, 0.08, 0.1);
+    }
+    // 백색 멀리언·가로대
+    g.fillStyle = rgb(234, 240, 244);
+    for (const mx of [0, 244, 500]) g.fillRect(x0 + mx, y0, 12, CH);
+    g.fillRect(x0, y0, CW, 16);
+    g.fillRect(x0, y0 + CH - 18, CW, 18);
+    g.fillStyle = 'rgba(30, 54, 78, 0.4)';
+    for (const mx of [0, 244, 500]) g.fillRect(x0 + mx + 12, y0, 3, CH);
+    g.fillRect(x0, y0 + 16, CW, 3);
+    unclip();
+  }
+
+  // ── 9. 진주화평교회 브라운 루버 (가로 슬랫 띠) ──────────────────
+  {
+    const [x0, y0] = xy(9);
+    clipCell(9);
+    g.fillStyle = rgb(54, 33, 25);
+    g.fillRect(x0, y0, CW, CH);
+    for (let k = 0; k < 24; k++) {
+      const sy = y0 + k * (CH / 24);
+      const hgt = CH / 24 - 4;
+      const sg = g.createLinearGradient(x0, sy, x0, sy + hgt);
+      sg.addColorStop(0, rgb(158, 103, 78));
+      sg.addColorStop(0.45, rgb(122, 75, 56));
+      sg.addColorStop(1, rgb(74, 43, 31));
+      g.fillStyle = sg;
+      g.fillRect(x0, sy, CW, hgt);
+      g.fillStyle = 'rgba(230, 170, 132, 0.22)';
+      g.fillRect(x0, sy, CW, 2);
+      g.fillStyle = 'rgba(18, 10, 7, 0.55)';
+      g.fillRect(x0, sy + hgt, CW, 4);
+    }
+    // 양쪽 세로 프레임
+    g.fillStyle = rgb(48, 29, 22);
+    g.fillRect(x0, y0, 16, CH);
+    g.fillRect(x0 + CW - 16, y0, 16, CH);
+    g.fillStyle = 'rgba(190, 128, 98, 0.4)';
+    g.fillRect(x0 + 16, y0, 3, CH);
+    g.fillRect(x0 + CW - 19, y0, 3, CH);
+    unclip();
+  }
+
+  // ── 10. 진주화평교회 회색 패널 + 세로 슬릿창 (모듈 3.0m × 3.4m) ──
+  {
+    const [x0, y0] = xy(10);
+    clipCell(10);
+    const gr = g.createLinearGradient(x0, y0, x0 + CW, y0 + CH);
+    gr.addColorStop(0, rgb(212, 211, 206));
+    gr.addColorStop(0.5, rgb(198, 197, 192));
+    gr.addColorStop(1, rgb(184, 183, 178));
+    g.fillStyle = gr;
+    g.fillRect(x0, y0, CW, CH);
+    // 패널 줄눈 (가로 2장·세로 2장)
+    g.fillStyle = 'rgba(116, 116, 112, 0.45)';
+    g.fillRect(x0, y0 + 254, CW, 5);
+    g.fillRect(x0 + 254, y0, 4, CH);
+    g.fillStyle = 'rgba(250, 250, 246, 0.35)';
+    g.fillRect(x0, y0 + 259, CW, 2);
+    g.fillRect(x0 + 258, y0, 2, CH);
+    // 미세한 석재 입자
+    for (let k = 0; k < 180; k++) {
+      g.fillStyle = `rgba(${rnd() < 0.5 ? '120,120,116' : '245,245,240'},${(0.03 + rnd() * 0.05).toFixed(2)})`;
+      g.fillRect(x0 + rnd() * CW, y0 + rnd() * CH, 1 + rnd() * 5, 1 + rnd() * 2);
+    }
+    // 좁은 세로 슬릿창 (가운데)
+    const sx = x0 + 226, sw = 60, sy = y0 + 30, sh = CH - 60;
+    g.fillStyle = rgb(228, 228, 224);
+    g.fillRect(sx - 8, sy - 8, sw + 16, sh + 16);
+    const wg = g.createLinearGradient(sx, sy, sx + sw, sy + sh);
+    wg.addColorStop(0, rgb(112, 152, 188));
+    wg.addColorStop(0.5, rgb(46, 78, 112));
+    wg.addColorStop(1, rgb(24, 44, 70));
+    g.fillStyle = wg;
+    g.fillRect(sx, sy, sw, sh);
+    g.fillStyle = 'rgba(218, 238, 250, 0.28)';
+    g.beginPath();
+    g.moveTo(sx + 4, sy + sh * 0.6); g.lineTo(sx + sw * 0.58, sy + 4); g.lineTo(sx + sw * 0.82, sy + 4); g.lineTo(sx + 4, sy + sh * 0.84);
+    g.closePath(); g.fill();
+    g.fillStyle = 'rgba(16, 26, 42, 0.75)';
+    g.fillRect(sx, sy + sh * 0.48, sw, 5);
+    g.strokeStyle = 'rgba(40, 44, 48, 0.55)';
+    g.lineWidth = 4;
+    g.strokeRect(x0 + 2, y0 + 2, CW - 4, CH - 4);
+    unclip();
+  }
+
+  // ── 11. 진주화평교회 장밋빛 화강암 타워 (모듈 2.7m × 4.2m) + 세로 유리창 ──
+  {
+    const [x0, y0] = xy(11);
+    clipCell(11);
+    g.fillStyle = rgb(166, 126, 112);
+    g.fillRect(x0, y0, CW, CH);
+    // 큰 석재 판넬 (2×2) 결
+    for (let r = 0; r < 2; r++) {
+      for (let cI = 0; cI < 2; cI++) {
+        const px = x0 + cI * 256, py = y0 + r * 256;
+        const t = 0.94 + rnd() * 0.12;
+        g.fillStyle = rgb(166 * t, 126 * t, 112 * t);
+        g.fillRect(px + 3, py + 3, 250, 250);
+      }
+    }
+    // 석재 무늬
+    for (let k = 0; k < 260; k++) {
+      g.fillStyle = `rgba(${rnd() < 0.5 ? '86,58,50' : '224,190,174'},${(0.03 + rnd() * 0.06).toFixed(2)})`;
+      g.fillRect(x0 + rnd() * CW, y0 + rnd() * CH, 1 + rnd() * 7, 1 + rnd() * 3);
+    }
+    // 가로·세로 줄눈
+    g.fillStyle = 'rgba(92, 64, 56, 0.55)';
+    g.fillRect(x0, y0 + 254, CW, 5);
+    g.fillRect(x0 + 254, y0, 4, CH);
+    g.fillStyle = 'rgba(232, 198, 182, 0.32)';
+    g.fillRect(x0, y0 + 259, CW, 2);
+    g.fillRect(x0 + 258, y0, 2, CH);
+    // 좁은 세로 창 (오른쪽) — 하늘색 유리
+    const sx = x0 + 404, sw = 66, sy = y0 + 26, sh = CH - 52;
+    g.fillStyle = rgb(210, 196, 186);
+    g.fillRect(sx - 8, sy - 8, sw + 16, sh + 16);
+    const wg = g.createLinearGradient(sx, sy, sx + sw, sy + sh);
+    wg.addColorStop(0, rgb(126, 168, 206));
+    wg.addColorStop(0.55, rgb(48, 86, 126));
+    wg.addColorStop(1, rgb(26, 48, 78));
+    g.fillStyle = wg;
+    g.fillRect(sx, sy, sw, sh);
+    g.fillStyle = 'rgba(222, 240, 252, 0.3)';
+    g.beginPath();
+    g.moveTo(sx + 4, sy + sh * 0.58); g.lineTo(sx + sw * 0.66, sy + 4); g.lineTo(sx + sw * 0.88, sy + 4); g.lineTo(sx + 4, sy + sh * 0.8);
+    g.closePath(); g.fill();
+    g.fillStyle = 'rgba(20, 28, 42, 0.7)';
+    g.fillRect(sx, sy, sw, 5);
+    g.fillRect(sx, sy + sh * 0.5, sw, 4);
+    // 발광(밤) — 창 유리에 옅은 하늘빛
+    ge.fillStyle = 'rgba(120, 182, 236, 0.28)';
+    ge.fillRect(sx, sy, sw, sh);
+    unclip();
+  }
+
   const cells = gridCells(COLS, ROWS);
   return {
     tex: canvasTexture(c, { aniso: 8 }),
@@ -484,11 +646,12 @@ export function makeLmFacadeAtlas() {
   };
 }
 
-// ── 브랜드 사인 아틀라스 (투명 배경 4×2, 512×128) ─────────────────
+// ── 브랜드 사인 아틀라스 (투명 배경 4×3, 512×128) ─────────────────
 // 0 LH 로고  1 한국토지주택공사  2 KOEN 한국남동발전  3 ktl 한국산업기술시험원
 // 4 중소벤처기업진흥공단  5 진주종합경기장  6 JINJU STADIUM  7 LH 한국토지주택공사(현판)
+// 8 진주화평교회
 export function makeBrandAtlas() {
-  const CW = 512, CH = 128, COLS = 4, ROWS = 2;
+  const CW = 512, CH = 128, COLS = 4, ROWS = 3;
   const { c, g } = makeCanvas(CW * COLS, CH * ROWS);
   g.clearRect(0, 0, CW * COLS, CH * ROWS);
   g.textAlign = 'center';
@@ -580,6 +743,20 @@ export function makeBrandAtlas() {
     g.fillText('LH', x0 + 130, y0 + CH / 2 + 6);
     g.font = `900 44px ${KFONT}`;
     g.fillText('한국토지주택공사', x0 + 236, y0 + CH / 2 + 4);
+  }
+  // 8: 진주화평교회 (흰 글자 — 외벽 회색 패널·입구 간판에 모두 사용)
+  {
+    const [x0, y0] = xy(8);
+    g.clearRect(x0, y0, CW, CH);
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.font = `900 66px ${KFONT}`;
+    g.lineJoin = 'round';
+    g.lineWidth = 9;
+    g.strokeStyle = 'rgba(28, 34, 44, 0.72)';
+    g.strokeText('진주화평교회', x0 + CW / 2, y0 + CH / 2 + 3);
+    g.fillStyle = '#ffffff';
+    g.fillText('진주화평교회', x0 + CW / 2, y0 + CH / 2 + 3);
   }
   return { tex: canvasTexture(c, { aniso: 8 }), cells: gridCells(COLS, ROWS) };
 }

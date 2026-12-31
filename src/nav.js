@@ -544,7 +544,8 @@ export function createNav(map) {
     let markerScreen = null;
     if (s.target) {
       const isShop = s.target.kind === 'pickup';
-      const col = isShop ? '#ffb020' : '#2ee68a';
+      const isPin = s.target.kind === 'pin';
+      const col = isPin ? '#ff6675' : isShop ? '#ffb020' : '#2ee68a';
       const pulse = 0.5 + 0.5 * Math.sin((s.time || 0) * 5);
       ctx.strokeStyle = col;
       ctx.lineWidth = 2 / scale;
@@ -561,7 +562,11 @@ export function createNav(map) {
       ctx.fill();
       ctx.stroke();
       ctx.fillStyle = '#0b1020';
-      if (isShop) ctx.fillRect(s.target.x - 2.6 / scale, s.target.z - 2.6 / scale, 5.2 / scale, 5.2 / scale);
+      if (isPin) {
+        ctx.beginPath();
+        ctx.arc(s.target.x, s.target.z, 3.0 / scale, 0, 6.283);
+        ctx.fill();
+      } else if (isShop) ctx.fillRect(s.target.x - 2.6 / scale, s.target.z - 2.6 / scale, 5.2 / scale, 5.2 / scale);
       else {
         ctx.beginPath();
         ctx.moveTo(s.target.x, s.target.z - 3.6 / scale);

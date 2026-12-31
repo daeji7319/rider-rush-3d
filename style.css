@@ -110,9 +110,100 @@ button:focus-visible {
   color: #ff7a85;
 }
 
+/* ── 배차 받기 / 안받기 토글 ── */
+.dispatch-toggle {
+  position: absolute;
+  top: calc(var(--safe-t) + 76px);
+  left: calc(var(--safe-l) + 10px);
+  height: 42px;
+  min-width: 114px;
+  padding: 0 5px 0 7px;
+  border-radius: 13px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  background: rgba(8, 36, 28, 0.82);
+  border: 1.5px solid rgba(46, 230, 138, 0.72);
+  color: #e8fff4;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.32);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  pointer-events: auto;
+  transition: background 0.15s, border-color 0.15s, color 0.15s, transform 0.08s;
+}
+.dispatch-toggle .d-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--good);
+  box-shadow: 0 0 7px rgba(46, 230, 138, 0.85);
+}
+.dispatch-toggle .d-text {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  line-height: 1.12;
+  text-align: left;
+  white-space: nowrap;
+}
+.dispatch-toggle .d-text b {
+  font-size: 12.5px;
+  font-weight: 900;
+  letter-spacing: -0.2px;
+}
+.dispatch-toggle .d-text small {
+  font-size: 8.5px;
+  font-weight: 800;
+  letter-spacing: 0.1px;
+  color: #a7f3d0;
+}
+.dispatch-toggle .d-switch {
+  width: 24px;
+  height: 15px;
+  margin-left: auto;
+  border-radius: 9px;
+  background: rgba(46, 230, 138, 0.85);
+  position: relative;
+  flex: none;
+  transition: background 0.15s;
+}
+.dispatch-toggle .d-switch i {
+  position: absolute;
+  top: 2px;
+  left: 11px;
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: #06251a;
+  transition: left 0.15s;
+}
+.dispatch-toggle.off {
+  background: rgba(42, 18, 22, 0.86);
+  border-color: rgba(255, 118, 128, 0.75);
+  color: #ffe6e8;
+}
+.dispatch-toggle.off .d-dot {
+  background: #ff6675;
+  box-shadow: 0 0 0 rgba(0, 0, 0, 0);
+}
+.dispatch-toggle.off .d-text small {
+  color: #ffb3ba;
+}
+.dispatch-toggle.off .d-switch {
+  background: rgba(255, 118, 128, 0.45);
+}
+.dispatch-toggle.off .d-switch i {
+  left: 2px;
+  background: #ffd7da;
+}
+.dispatch-toggle:active {
+  transform: scale(0.96);
+}
+
 .preset-bar {
   position: absolute;
-  top: calc(var(--safe-t) + 109px);
+  top: calc(var(--safe-t) + 124px);
   left: calc(var(--safe-l) + 10px);
   display: flex;
   gap: 3px;
@@ -149,13 +240,13 @@ button:focus-visible {
   left: 50%;
   transform: translateX(-50%);
   display: grid;
-  grid-template-columns: repeat(2, 44px);
-  gap: 5px;
+  grid-template-columns: repeat(3, 42px);
+  gap: 4px;
   pointer-events: auto;
 }
 .ubtn {
-  width: 44px;
-  height: 44px;
+  width: 42px;
+  height: 42px;
   border-radius: 12px;
   background: var(--glass);
   border: 1px solid var(--line);
@@ -214,7 +305,30 @@ button:focus-visible {
   border: 2px solid #2d3850;
   box-shadow: 0 8px 22px rgba(0, 0, 0, 0.55), inset 0 0 0 1px rgba(255, 255, 255, 0.06);
   overflow: hidden;
-  pointer-events: none;
+  pointer-events: auto;
+  cursor: pointer;
+}
+.phone-expand {
+  position: absolute;
+  top: 15px;
+  right: 5px;
+  width: 21px;
+  height: 21px;
+  border-radius: 7px;
+  background: rgba(8, 14, 28, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  color: #d7e8fb;
+  font-size: 12px;
+  font-weight: 900;
+  line-height: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 4;
+  pointer-events: auto;
+}
+.phone-expand:active {
+  transform: scale(0.93);
 }
 .phone-notch {
   position: absolute;
@@ -967,6 +1081,188 @@ kbd {
   cursor: default;
 }
 
+/* ═════════════════ 확대 지도 ═════════════════ */
+.bigmap-modal {
+  z-index: 65;
+  padding: calc(var(--safe-t) + 10px) 10px calc(var(--safe-b) + 10px);
+  background: rgba(3, 6, 14, 0.78);
+}
+.bigmap-card {
+  width: min(840px, 100%);
+  height: min(760px, 100%);
+  display: flex;
+  flex-direction: column;
+  background: #0c1424;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 18px;
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.68);
+  overflow: hidden;
+  color: var(--ink);
+}
+.bigmap-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 11px 14px 9px;
+  flex: none;
+}
+.bigmap-title-wrap {
+  min-width: 0;
+}
+.bigmap-sub {
+  margin-top: 3px;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #a9bbd4;
+  line-height: 1.35;
+  word-break: keep-all;
+}
+.bigmap-head .btn-ghost {
+  flex: none;
+  height: 34px;
+}
+.bigmap-head kbd {
+  background: rgba(255, 255, 255, 0.14);
+}
+.bigmap-stage {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  margin: 0 10px;
+  border-radius: 12px;
+  overflow: hidden;
+  background: #08101f;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+#bigmapCanvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+  cursor: crosshair;
+}
+.bigmap-tools {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  z-index: 2;
+}
+.bigmap-tools button {
+  min-width: 38px;
+  height: 34px;
+  padding: 0 8px;
+  border-radius: 9px;
+  background: rgba(9, 16, 32, 0.88);
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  color: #e8f0fc;
+  font-size: 15px;
+  font-weight: 900;
+  line-height: 1;
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+}
+.bigmap-tools button[aria-label="내 위치로 이동"],
+.bigmap-tools button[aria-label="전체 지도 보기"] {
+  font-size: 10.5px;
+  font-weight: 800;
+  padding: 0 7px;
+  white-space: nowrap;
+}
+.bigmap-tools button:active {
+  transform: scale(0.94);
+  background: rgba(56, 225, 255, 0.2);
+}
+.bigmap-legend {
+  position: absolute;
+  left: 8px;
+  bottom: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 9px;
+  padding: 5px 8px;
+  border-radius: 9px;
+  background: rgba(7, 12, 24, 0.82);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #d9e5f7;
+  font-size: 10px;
+  font-weight: 800;
+  pointer-events: none;
+  z-index: 2;
+}
+.bigmap-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+.lg {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+}
+.lg.me { background: #ffffff; box-shadow: 0 0 0 2px #38e1ff; }
+.lg.pickup { background: #ffb020; }
+.lg.drop { background: #2ee68a; }
+.lg.pin { background: #ff6675; }
+.bigmap-foot {
+  flex: none;
+  padding: 9px 12px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.bigmap-pininfo {
+  min-height: 18px;
+  font-size: 12px;
+  font-weight: 700;
+  color: #c9d8ee;
+  line-height: 1.4;
+  word-break: keep-all;
+}
+.bigmap-pininfo b {
+  color: #fff;
+  font-weight: 900;
+}
+.bigmap-actions {
+  display: flex;
+  gap: 7px;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
+.bm-btn {
+  height: 42px;
+  padding: 0 14px;
+  border-radius: 11px;
+  background: rgba(255, 255, 255, 0.1);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  color: #e7f0fc;
+  font-size: 13px;
+  font-weight: 800;
+  white-space: nowrap;
+}
+.bm-btn.primary {
+  background: linear-gradient(180deg, #ffe14d, #ffb800);
+  border-color: transparent;
+  color: #1a1300;
+  font-weight: 900;
+  box-shadow: 0 4px 14px rgba(255, 184, 0, 0.26);
+}
+.bm-btn.ghost {
+  margin-right: auto;
+}
+.bm-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.bm-btn:not(:disabled):active {
+  transform: scale(0.97);
+}
+
 /* ═════════════════ 시작 화면 ═════════════════ */
 .start {
   position: fixed;
@@ -1147,12 +1443,27 @@ body.fp .map-credit {
   }
 }
 
+@media (max-width: 370px) {
+  #utils {
+    grid-template-columns: repeat(2, 42px);
+  }
+}
+
 /* ═════════════════ 가로 모드 (폰) ═════════════════ */
 @media (orientation: landscape) and (max-height: 560px) {
   #chips {
     top: calc(var(--safe-t) + 8px);
     left: calc(var(--safe-l) + 8px);
     gap: 4px;
+  }
+  .dispatch-toggle {
+    top: calc(var(--safe-t) + 62px);
+    left: calc(var(--safe-l) + 8px);
+    height: 36px;
+    min-width: 114px;
+  }
+  .dispatch-toggle .d-text b {
+    font-size: 12px;
   }
   .chip {
     height: 24px;
@@ -1172,18 +1483,33 @@ body.fp .map-credit {
   }
   #utils {
     top: calc(var(--safe-t) + 8px);
-    grid-template-columns: repeat(4, 42px);
-    gap: 5px;
+    grid-template-columns: repeat(5, 40px);
+    gap: 4px;
   }
   .ubtn {
-    width: 42px;
-    height: 42px;
+    width: 40px;
+    height: 40px;
   }
   .phone {
     top: calc(var(--safe-t) + 8px);
     right: calc(var(--safe-r) + 8px);
     width: 108px;
     height: 152px;
+  }
+  .bigmap-card {
+    height: 100%;
+  }
+  .bigmap-head {
+    padding: 7px 12px 6px;
+  }
+  .bigmap-foot {
+    padding: 6px 12px 8px;
+    gap: 5px;
+  }
+  .bm-btn {
+    height: 36px;
+    font-size: 12px;
+    padding: 0 11px;
   }
   .offer {
     top: calc(var(--safe-t) + 56px);
@@ -1289,6 +1615,36 @@ body.fp .map-credit {
     top: calc(var(--safe-t) + 14px);
     right: calc(var(--safe-r) + 14px);
   }
+  .dispatch-toggle {
+    top: calc(var(--safe-t) + 84px);
+    left: calc(var(--safe-l) + 14px);
+    height: 44px;
+    min-width: 142px;
+    padding: 0 7px 0 9px;
+    gap: 7px;
+  }
+  .dispatch-toggle .d-dot {
+    width: 9px;
+    height: 9px;
+  }
+  .dispatch-toggle .d-switch {
+    width: 28px;
+    height: 16px;
+  }
+  .dispatch-toggle .d-switch i {
+    left: 14px;
+    width: 12px;
+    height: 12px;
+  }
+  .dispatch-toggle.off .d-switch i {
+    left: 2px;
+  }
+  .dispatch-toggle .d-text b {
+    font-size: 14px;
+  }
+  .dispatch-toggle .d-text small {
+    font-size: 9px;
+  }
   #chips {
     top: calc(var(--safe-t) + 14px);
     left: calc(var(--safe-l) + 14px);
@@ -1299,7 +1655,7 @@ body.fp .map-credit {
     font-size: 14px;
   }
   #presetBar {
-    top: calc(var(--safe-t) + 84px);
+    top: calc(var(--safe-t) + 136px);
     left: calc(var(--safe-l) + 14px);
   }
   .preset-bar button {
@@ -1308,7 +1664,7 @@ body.fp .map-credit {
     padding: 0 11px;
   }
   #utils {
-    grid-template-columns: repeat(2, 52px);
+    grid-template-columns: repeat(3, 52px);
     gap: 7px;
     top: calc(var(--safe-t) + 14px);
   }

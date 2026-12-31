@@ -332,4 +332,5 @@ export const DEFAULT_SAVE = {
   preset: 'rain',
   camera: 'third',
   totalEarned: 0,
+  dispatchEnabled: true,
 };
