@@ -1,4 +1,4 @@
-import { VEHICLES, PRESETS, PRESET_ORDER, DEFAULT_SAVE } from './config.js';
+import { VEHICLES, PRESETS, PRESET_ORDER, DEFAULT_SAVE, DEV_MODE_BALANCE } from './config.js';
 import { clamp, formatWon } from './util.js';
 import { fmtDist, TURN_LABEL } from './nav.js';
 
@@ -34,6 +34,7 @@ export function createGame(ctx) {
       if (d.camera === 'first' || d.camera === 'third') out.camera = d.camera;
       if (typeof d.totalEarned === 'number') out.totalEarned = Math.max(0, d.totalEarned);
       out.dispatchEnabled = d.dispatchEnabled !== false; // 기본값은 배차 받기(ON)
+      out.devMode = d.devMode === true; // 개발자 모드(기본 OFF)
       return out;
     } catch (e) {
       return base;
@@ -61,6 +62,7 @@ export function createGame(ctx) {
     tagTimer: 0,
     lastOfferTick: -1,
     dispatchEnabled: save.dispatchEnabled !== false,
+    devMode: save.devMode === true,
     mapOpen: false,
     pin: null,        // 확대 지도에서 찍은 내비 목적지 핀
     pinRoute: null,
@@ -107,6 +109,7 @@ export function createGame(ctx) {
     btnGarageClose: $('btnGarageClose'),
     btnMute: $('btnMute'),
     btnDispatch: $('btnDispatch'),
+    btnDev: $('btnDev'),
     dispatchMain: $('dispatchMain'),
     dispatchSub: $('dispatchSub'),
     camBtnLabel: $('camBtnLabel'),
@@ -461,6 +464,32 @@ export function createGame(ctx) {
     setDispatchEnabled(!G.dispatchEnabled);
   }
 
+  // ── 개발자 모드 토글: ON이면 잔고를 ₩100,000,000으로 지급 ─────────
+  function updateDevUI() {
+    if (!el.btnDev) return;
+    const on = save.devMode === true;
+    el.btnDev.classList.toggle('on', on);
+    el.btnDev.setAttribute('aria-pressed', String(on));
+    el.btnDev.setAttribute('aria-label', on ? '개발자 모드 켜짐 — 누르면 끄기' : '개발자 모드 꺼짐 — 누르면 켜고 잔고 1억 지급');
+    const lbl = el.btnDev.querySelector('.dev-label');
+    if (lbl) lbl.textContent = on ? '개발자 ON' : '개발자';
+  }
+  function setDevMode(on, silent = false) {
+    on = !!on;
+    save.devMode = on;
+    G.devMode = on;
+    if (on) save.balance = DEV_MODE_BALANCE; // 켤 때마다 잔고 ₩1억으로 설정
+    persist();
+    updateDevUI();
+    updateChips();
+    refreshStartInfo();
+    if (el.garage && !el.garage.classList.contains('hidden')) renderGarage();
+    if (!silent) toast(on ? '개발자 모드 ON — 잔고 ₩100,000,000' : '개발자 모드 OFF', on ? 'good' : '', 3000);
+  }
+  function toggleDevMode() {
+    setDevMode(!(save.devMode === true));
+  }
+
   // ── 확대 지도 핀 · 내비 목적지 · 이동 ─────────────────────────
   function recomputePinRoute() {
     if (!G.pin) { G.pinRoute = null; G.pinProgress = null; return; }
@@ -799,6 +828,13 @@ export function createGame(ctx) {
       toggleDispatch();
     });
   }
+  if (el.btnDev) {
+    el.btnDev.addEventListener('click', (e) => {
+      e.preventDefault();
+      audio.click();
+      toggleDevMode();
+    });
+  }
   if (el.presetBar) {
     el.presetBar.querySelectorAll('button').forEach((b) => {
       b.addEventListener('click', () => {
@@ -820,6 +856,7 @@ export function createGame(ctx) {
   refreshStartInfo();
   updateChips();
   updateDispatchUI();
+  updateDevUI();
   updateHud();
 
   return {
@@ -836,6 +873,8 @@ export function createGame(ctx) {
     toggleMute,
     toggleDispatch,
     setDispatchEnabled,
+    setDevMode,
+    toggleDevMode,
     setNavigationPin,
     clearNavigationPin,
     teleportToPin,

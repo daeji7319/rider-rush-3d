@@ -1426,6 +1426,12 @@ export function buildLandmarkExtras(ctx) {
       const sn = CV(NORTH[0], NORTH[1]);
       signQuad(brandBatch, sp[0], 20.14, sp[1], sn[0], sn[1], 6.7, 1.68, BC[8], 0xffffff);
     }
+    // 간판: 소호로 방향(서측) 상단 회색 파라펫의 흰 글자 '진주화평교회' — 도로 주행 중 정면으로 보이는 면
+    {
+      const sp = CP(36.04, 3.2);
+      const sn = CV(WEST[0], WEST[1]);
+      signQuad(brandBatch, sp[0], 10.32, sp[1], sn[0], sn[1], 8.0, 2.0, BC[8], 0xffffff);
+    }
 
     // 정면 왼쪽의 경사진 푸른 유리 아트리움 (실제 건물의 대각 유리면)
     {
@@ -1519,6 +1525,20 @@ export function buildLandmarkExtras(ctx) {
     cprism(31.6, 14.86, 8.5, 0.42, 13.6, 13.84, 0xdfe4e8, 0xc7cfd6, 0xb0b9c2);
     cprism(30.5, 2.0, 3.2, 2.2, 13.6, 14.45, 0xc0c7ce, 0xa6afb8, 0x8f99a4);
 
+    // ── 4b) 서측(소호로 방향) 입구 — 1층 청유리 로비 · 흰 캐노피 · 입구 명판 ──
+    //   실제 건물의 서측 1층 유리 로비를 소호로에서 바로 보도록 서측 벽면(u=35.8)에 마감
+    cwall(35.8, -1.0, 35.8, 7.4, 0.1, 4.1, 6, 2.1, 4.0, WHITE, WEST[0], WEST[1], 0.12);
+    // 흰 주출입구 캐노피와 기둥 (소호로 쪽으로 1.6m 돌출, 도로까지는 약 20m 여유)
+    cprism(36.7, 3.2, 1.6, 5.2, 4.1, 4.38, 0xeef2f4, 0xcfd6dc, 0xb6bec7);
+    for (const vv of [0.95, 5.45]) cprism(37.42, vv, 0.2, 0.2, 0.1, 4.1, 0xe3e8ec, 0xc6ced5, 0xaeb7c2);
+    // 출입구 명판 (골드 글자 '진주화평교회')
+    cflat(35.8, 1.4, 35.8, 5.0, 4.48, 5.32, 0x343b47, WEST[0], WEST[1], 0.14);
+    {
+      const sp = CP(36.0, 3.2);
+      const sn = CV(WEST[0], WEST[1]);
+      signQuad(brandBatch, sp[0], 4.9, sp[1], sn[0], sn[1], 3.25, 0.8, BC[8], 0xffd28a);
+    }
+
     // ── 5) 타워 뒤 후면 예배당 매스 (u 8.44..15.4, v 6.6..14.86, 높이 21m) ──
     cwall(8.44, 14.86, 15.4, 14.86, 0.05, 21.0, 11, 2.7, 4.2, WHT, SOUTH[0], SOUTH[1], 0.07);
     cwall(8.44, 6.6, 8.44, 14.86, 0.05, 21.0, 11, 2.7, 4.2, WHT, EAST[0], EAST[1], 0.07);
@@ -1555,6 +1575,7 @@ export function buildLandmarkExtras(ctx) {
       [0.6, -1.5, 'church-atrium'], [7.1, -1.5, 'church-atrium'],
       [3.9, -2.0, 'church-canopy'], [7.5, -2.0, 'church-canopy'],
       [-1.0, -18.5, 'church-parking'], [35.5, -18.5, 'church-parking'], [35.5, -8.42, 'church-parking'],
+      [37.5, 0.6, 'church-west-canopy'], [37.5, 5.8, 'church-west-canopy'],
     ]) {
       const pp = CP(pu, pv);
       probes.push([pp[0], pp[1], tag]);

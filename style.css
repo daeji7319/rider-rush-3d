@@ -201,10 +201,16 @@ button:focus-visible {
   transform: scale(0.96);
 }
 
-.preset-bar {
+#leftTools {
   position: absolute;
   top: calc(var(--safe-t) + 124px);
   left: calc(var(--safe-l) + 10px);
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  pointer-events: none;
+}
+.preset-bar {
   display: flex;
   gap: 3px;
   padding: 3px;
@@ -214,6 +220,46 @@ button:focus-visible {
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
   pointer-events: auto;
+}
+/* ── 개발자 모드 토글 (작고 눈에 거슬리지 않는 보조 버튼) ── */
+.dev-btn {
+  height: 31px;
+  padding: 0 8px;
+  border-radius: 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: rgba(10, 16, 30, 0.42);
+  border: 1px solid rgba(120, 140, 175, 0.24);
+  color: rgba(186, 202, 226, 0.6);
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.1px;
+  white-space: nowrap;
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  pointer-events: auto;
+  transition: background 0.15s, border-color 0.15s, color 0.15s, transform 0.08s;
+}
+.dev-btn::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: none;
+  background: rgba(150, 165, 190, 0.5);
+}
+.dev-btn.on {
+  color: #ffe27a;
+  border-color: rgba(255, 214, 10, 0.55);
+  background: rgba(46, 36, 8, 0.72);
+}
+.dev-btn.on::before {
+  background: var(--gold);
+  box-shadow: 0 0 6px rgba(255, 214, 10, 0.85);
+}
+.dev-btn:active {
+  transform: scale(0.95);
 }
 .preset-bar button {
   height: 25px;
@@ -1448,6 +1494,18 @@ body.fp .map-credit {
     grid-template-columns: repeat(2, 42px);
   }
 }
+@media (max-width: 385px) {
+  #leftTools {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+  }
+  .dev-btn {
+    height: 22px;
+    font-size: 9.5px;
+    padding: 0 8px;
+  }
+}
 
 /* ═════════════════ 가로 모드 (폰) ═════════════════ */
 @media (orientation: landscape) and (max-height: 560px) {
@@ -1471,10 +1529,15 @@ body.fp .map-credit {
     font-size: 12px;
     padding: 0 9px;
   }
-  #presetBar {
+  #leftTools {
     top: auto;
     bottom: calc(var(--safe-b) + 92px);
     left: calc(var(--safe-l) + 8px);
+  }
+  .dev-btn {
+    height: 29px;
+    padding: 0 7px;
+    font-size: 9.5px;
   }
   .preset-bar button {
     height: 23px;
@@ -1654,9 +1717,14 @@ body.fp .map-credit {
     line-height: 30px;
     font-size: 14px;
   }
-  #presetBar {
+  #leftTools {
     top: calc(var(--safe-t) + 136px);
     left: calc(var(--safe-l) + 14px);
+  }
+  .dev-btn {
+    height: 33px;
+    padding: 0 10px;
+    font-size: 10.5px;
   }
   .preset-bar button {
     height: 27px;

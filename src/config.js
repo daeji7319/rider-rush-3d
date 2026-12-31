@@ -333,4 +333,9 @@ export const DEFAULT_SAVE = {
   camera: 'third',
   totalEarned: 0,
   dispatchEnabled: true,
+  devMode: false,
 };
+
+// 개발자 모드 ON 시 지급되는 잔고 (₩1억) — 테스트용, 일반 플레이 기본값은 0
+// 6종 탈것(최고가 ₩650,000) 전부 구입·테스트 가능한 금액
+export const DEV_MODE_BALANCE = 100000000;
