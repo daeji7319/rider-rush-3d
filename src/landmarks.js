@@ -171,6 +171,8 @@ export function buildLandmarkExtras(ctx) {
   const signCellByName = ctx.signCellByName;
   const rnd = mulberry32(31415);
   const probes = []; // 도로 이격 검증용 좌표(건물 밖으로 돌출한 캐노피·기둥·표지·스탠드 등)
+  // 진양고 운동장·진주종합경기장은 기본 권역(hub)의 실측 절대 좌표 전용 → 다른 권역에서는 만들지 않는다
+  const isBaseRegion = !ctx.map || !ctx.map.meta || !ctx.map.meta.id || ctx.map.meta.id === 'hub';
   const TREE_COLS = [0xffc21f, 0xf2a81a, 0xe8b422, 0xa8c43a, 0xf08a1c, 0xffd23a, 0x7da33c];
   const addTree = (x, z, r = 1.5) => {
     if (lotTrees.length >= 465) return;
@@ -725,7 +727,7 @@ export function buildLandmarkExtras(ctx) {
     poiSign('진양고등학교', mx + ed.nx * 0.22, 9.6, mz + ed.nz * 0.22, ed.nx, ed.nz, 5.5, 1.1);
   }
   // 학교 운동장: 인조잔디 구장 + 붉은 트랙 띠 + 스탠드 + 조명탑 (OSM 캠퍼스 남쪽 68×45m, 도로 이격 12.9m 확인)
-  {
+  if (isBaseRegion) {
     const FX0 = 547, FX1 = 613, FZ0 = 272, FZ1 = 315;
     const T = 2.4; // 트랙 띠 폭
     const y = 0.055;
@@ -812,7 +814,8 @@ export function buildLandmarkExtras(ctx) {
   //   OSM 실측 위치: 중심 (-925.5, -545), OSM stadium 폴리곤 반경 약 123m
   //   모든 신규 요소는 반경 118m 이내 → 도로 이격 ≥ 10.5m (검증 스크립트 별도)
   // ════════════════════════════════════════════════════════════════
-  {
+  //  (진주종합경기장은 기본 권역(hub)의 실측 좌표 전용 → 다른 권역에서는 만들지 않는다)
+  if (isBaseRegion) {
     const SCX = -925.5, SCZ = -545.0;
     const F = makeFrame(SCX, SCZ, -0.0462); // 필드 장축(남북)이 동쪽으로 약 2.65° 기울어진 OSM 실측 방향
     const R_PLAZA = 130.0, R_PLAZAZ = 118.0;

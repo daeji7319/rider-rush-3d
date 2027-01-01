@@ -1,5 +1,5 @@
 // ── 월드 경계(로컬 미터 좌표: x=동, z=남) ──────────────────────
-// 실제 경계는 src/data/jinju-map.json 의 meta.rect 를 사용
+// 실제 경계는 불러온 권역 데이터(src/data/regions/<id>.json)의 meta.rect 를 사용
 
 // ── 시간대 · 날씨 프리셋 ─────────────────────────────────────────
 export const PRESET_ORDER = ['rain', 'day', 'dusk', 'night'];

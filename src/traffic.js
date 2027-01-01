@@ -145,11 +145,11 @@ export function createTraffic(scene, world, nav) {
     for (const m of [housings, ...lampMeshes, sigGlows, poles, arms]) m.instanceMatrix.needsUpdate = true;
     for (let l = 0; l < 3; l++) {
       for (let i = 0; i < nHeads; i++) lampMeshes[l].setColorAt(i, DIM_COLORS[l]);
-      lampMeshes[l].instanceColor.needsUpdate = true;
+      if (lampMeshes[l].instanceColor) lampMeshes[l].instanceColor.needsUpdate = true;
     }
     const black = new THREE.Color(0, 0, 0);
     for (let i = 0; i < nHeads; i++) sigGlows.setColorAt(i, black);
-    sigGlows.instanceColor.needsUpdate = true;
+    if (sigGlows.instanceColor) sigGlows.instanceColor.needsUpdate = true;
     group.add(housings, ...lampMeshes, sigGlows, poles, arms);
   }
 
@@ -157,6 +157,7 @@ export function createTraffic(scene, world, nav) {
   let lastSignalKey = '';
   const _c = new THREE.Color();
   function updateSignals(t, force) {
+    if (!nHeads) return; // 신호등이 없는 권역(농촌·산간): 갱신할 3D 램프 없음
     let key = '';
     const states = [];
     for (const sig of nav.signals) {
@@ -182,8 +183,8 @@ export function createTraffic(scene, world, nav) {
         }
       }
     }
-    for (let l = 0; l < 3; l++) lampMeshes[l].instanceColor.needsUpdate = true;
-    sigGlows.instanceColor.needsUpdate = true;
+    for (let l = 0; l < 3; l++) if (lampMeshes[l].instanceColor) lampMeshes[l].instanceColor.needsUpdate = true;
+    if (sigGlows.instanceColor) sigGlows.instanceColor.needsUpdate = true;
   }
 
   // ── 시민 차량 (실제 도로 그래프 위 주행) ─────────────────────────

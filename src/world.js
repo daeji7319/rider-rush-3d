@@ -367,6 +367,7 @@ export function buildWorld(scene, renderer, map, nav) {
   const dummy = new THREE.Object3D();
   const edges = nav.edges;
   const rect = map.meta.rect; // [xMin, xMax, zMin, zMax]
+  const isBaseRegion = !map.meta.id || map.meta.id === 'hub'; // 충무공동·혁신도시 전용 랜드마크/진양고 좌표 규칙은 기본 권역에서만
 
   const glowTex = makeGlowTex();
   const streakTex = makeStreakTex();
@@ -1173,7 +1174,7 @@ export function buildWorld(scene, renderer, map, nav) {
     const name = b.name || '';
     const kind = b.kind || 'yes';
     const isLotte = name.includes('롯데몰');
-    const isJinyang = kind === 'school' && Math.hypot(cx - JINYANG[0], cz - JINYANG[1]) < 34;
+    const isJinyang = isBaseRegion && kind === 'school' && Math.hypot(cx - JINYANG[0], cz - JINYANG[1]) < 34;
     const lmKind = landmarkKindOf(b);
     const H = isLotte ? Math.max(30, b.h) : (lmKind && LM_HEIGHT[lmKind] ? LM_HEIGHT[lmKind] : b.h);
     const isApt = kind === 'apartments' || kind === 'dormitory' || (kind === 'yes' && H >= 26 && /^\d+$/.test(name));

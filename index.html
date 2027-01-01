@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#050912" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <meta name="description" content="비 오는 진주를 달리는 3D 배달 시뮬레이터 — 라이더 러쉬 (실제 OpenStreetMap 진주 지도)" />
+  <meta name="description" content="비 오는 진주·하동을 달리는 3D 배달 시뮬레이터 — 라이더 러쉬 (실제 OpenStreetMap 권역 지도)" />
   <title>라이더 러쉬 — 진주 3D 배달 시뮬레이터</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b1224'/%3E%3Ccircle cx='32' cy='30' r='17' fill='%23ffd60a'/%3E%3Crect x='22' y='28' width='20' height='7' rx='3' fill='%23101218'/%3E%3C/svg%3E" />
   <link rel="stylesheet" href="style.css" />
@@ -161,6 +161,10 @@
         </div>
         <button id="btnBigmapClose" class="btn-ghost" type="button">닫기 <kbd>Esc</kbd></button>
       </div>
+      <div id="bmRegionBar" class="bm-regions" role="group" aria-label="권역 선택">
+        <div id="bmRegionChips" class="bm-region-chips"></div>
+        <button id="bmOverview" class="bm-region-ov" type="button" aria-pressed="false" aria-label="전체 권역 지도 보기">전체 권역 지도</button>
+      </div>
       <div id="bigmapStage" class="bigmap-stage">
         <canvas id="bigmapCanvas" aria-label="진주 전체 지도"></canvas>
         <div class="bigmap-tools">
@@ -196,12 +200,13 @@
         <div class="start-sub">비 오는 진주, 오늘도 안전 배달</div>
       </div>
       <div class="start-card">
+        <div class="start-row"><span>권역</span><b id="startRegion">충무공동·혁신도시</b></div>
         <div class="start-row"><span>현재 탈것</span><b id="startVehicle">픽시 자전거</b></div>
         <div class="start-row"><span>보유 잔액</span><b id="startBalance">₩0</b></div>
         <div class="start-row"><span>기록</span><b id="startRecord">첫 배달을 기다리는 중</b></div>
       </div>
       <button id="btnStart" class="btn-start" type="button">배달 시작 ▶</button>
-      <div class="start-hint">왼손 조향 · 오른손 가속/브레이크 · 폰 내비를 따라가세요<br />데스크톱: WASD/방향키 · C 시점 · H 경적 · E 수락 · G 차고 · M 지도<br /><span class="map-credit-inline">진주 충무공동·혁신도시 실제 지도 · © OpenStreetMap contributors</span></div>
+      <div class="start-hint">왼손 조향 · 오른손 가속/브레이크 · 폰 내비를 따라가세요<br />데스크톱: WASD/방향키 · C 시점 · H 경적 · E 수락 · G 차고 · M 지도<br /><span class="map-credit-inline">충무공동·혁신도시 실제 지도 · © OpenStreetMap contributors</span></div>
     </div>
   </div>
 
