@@ -98,7 +98,8 @@ export function createPlayer(scene, world, traffic, mats, phoneCanvas, nav) {
   let wallCd = 0;
   let bumpCd = 0;
   let angryCd = 0; // 경적 반응? 미사용
-  const callbacks = { onViolation: null, onCrash: null, onBump: null };
+  // fuelPaused: 배차 OFF(자유 주행)일 때 true를 돌려주면 연료가 전혀 줄지 않는다
+  const callbacks = { onViolation: null, onCrash: null, onBump: null, fuelPaused: null };
   let zone = -1;
 
   function disposeModel() {
@@ -175,7 +176,8 @@ export function createPlayer(scene, world, traffic, mats, phoneCanvas, nav) {
     const kmh = Math.round(s.speed * 3.6);
     const v = VEHICLES[s.vehicle];
     const e = Math.round(s.energy / 5) * 5;
-    const key = kmh + '|' + e + '|' + s.vehicle;
+    const fuelFree = !!(callbacks.fuelPaused && callbacks.fuelPaused());
+    const key = kmh + '|' + e + '|' + s.vehicle + '|' + (fuelFree ? 'f' : '');
     if (key === lastDashKey) return;
     lastDashKey = key;
     const g = dash.g;
@@ -210,15 +212,15 @@ export function createPlayer(scene, world, traffic, mats, phoneCanvas, nav) {
       by = 96;
     g.fillStyle = '#1a2333';
     g.fillRect(bx, by, bw, bh);
-    const ratio = clamp(s.energy / 100, 0, 1);
-    g.fillStyle = ratio < 0.2 ? '#ff4d4d' : v.energy.drain === 0 ? '#38e1ff' : ratio < 0.5 ? '#ffc400' : '#2ee68a';
+    const ratio = fuelFree ? 1 : clamp(s.energy / 100, 0, 1);
+    g.fillStyle = ratio < 0.2 ? '#ff4d4d' : v.energy.drain === 0 || fuelFree ? '#38e1ff' : ratio < 0.5 ? '#ffc400' : '#2ee68a';
     g.fillRect(bx, by, bw * ratio, bh);
     g.fillStyle = '#9fb0c8';
     g.font = `700 13px ${KFONT}`;
     g.textAlign = 'left';
     g.fillText(v.energy.label, bx, by - 16 + 14);
     g.textAlign = 'right';
-    g.fillText(Math.round(s.energy) + '%', bx + bw, by - 16 + 14);
+    g.fillText(fuelFree && v.energy.drain > 0 ? '무료' : Math.round(s.energy) + '%', bx + bw, by - 16 + 14);
     dashTex.needsUpdate = true;
   }
 
@@ -263,7 +265,9 @@ export function createPlayer(scene, world, traffic, mats, phoneCanvas, nav) {
 
   function physicsStep(dt, input, t) {
     const v = VEHICLES[s.vehicle];
-    const lowPower = s.energy <= 0.01 && v.energy.drain > 0;
+    // 배차 OFF(자유 주행): 연료 소모 로직 진입 자체를 막고, 연료 부족 저출력/정지도 발동하지 않는다
+    const fuelOff = !!(callbacks.fuelPaused && callbacks.fuelPaused());
+    const lowPower = s.energy <= 0.01 && v.energy.drain > 0 && !fuelOff;
     const top = lowPower ? v.top * 0.55 : v.top;
     const throttle = clamp(input.throttle, 0, 1);
     const brake = clamp(input.brake, 0, 1);
@@ -279,8 +283,8 @@ export function createPlayer(scene, world, traffic, mats, phoneCanvas, nav) {
     s.speed = Math.max(0, s.speed - (1.3 + s.speed * 0.1) * dragK * dt);
     if (s.speed > top) s.speed = Math.max(top, s.speed - 9 * dt);
 
-    // 에너지 소모
-    if (v.energy.drain > 0 && throttle > 0) {
+    // 에너지 소모 — 배차 OFF 중에는 전혀 소모하지 않는다
+    if (!fuelOff && v.energy.drain > 0 && throttle > 0) {
       s.energy = Math.max(0, s.energy - v.energy.drain * (0.25 + 0.75 * Math.min(1, s.speed / v.top)) * throttle * dt);
     }
 

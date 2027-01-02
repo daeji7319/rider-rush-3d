@@ -165,11 +165,13 @@ export function createGame(ctx) {
       lastChip.veh = v.name;
     }
     const en = Math.round(s.energy);
-    if (en !== lastEnergy) {
-      lastEnergy = en;
-      el.energyFill.style.width = clamp(en, 0, 100) + '%';
-      el.energyFill.className = v.energy.drain === 0 ? 'e-free' : en < 20 ? 'e-low' : en < 50 ? 'e-mid' : 'e-ok';
-      if (el.energyWrap) el.energyWrap.title = v.energy.label + ' ' + en + '%';
+    const fuelFree = v.energy.drain === 0 || !G.dispatchEnabled;
+    const hudKey = en + '|' + s.vehicle + '|' + (fuelFree ? 1 : 0);
+    if (hudKey !== lastEnergy) {
+      lastEnergy = hudKey;
+      el.energyFill.style.width = (fuelFree ? 100 : clamp(en, 0, 100)) + '%';
+      el.energyFill.className = fuelFree ? 'e-free' : en < 20 ? 'e-low' : en < 50 ? 'e-mid' : 'e-ok';
+      if (el.energyWrap) el.energyWrap.title = fuelFree && v.energy.drain > 0 ? v.energy.label + ' 무료 (배차 OFF)' : v.energy.label + ' ' + en + '%';
     }
     updateChips();
     updatePhoneHud();
@@ -441,7 +443,7 @@ export function createGame(ctx) {
     el.btnDispatch.setAttribute('aria-pressed', String(on));
     el.btnDispatch.setAttribute('aria-label', on ? '배차 받기 켜짐 — 누르면 배차 안받기' : '배차 안받기 꺼짐 — 누르면 배차 받기');
     if (el.dispatchMain) el.dispatchMain.textContent = on ? '배차 받기' : '배차 안받기';
-    if (el.dispatchSub) el.dispatchSub.textContent = on ? 'ON · 받는 중' : 'OFF · 멈춤';
+    if (el.dispatchSub) el.dispatchSub.textContent = on ? 'ON · 받는 중' : 'OFF · 연료 무료';
     if (el.btnNext) el.btnNext.textContent = on ? '다음 배차 받기' : '확인 (배차 OFF)';
   }
   function setDispatchEnabled(on, silent = false) {
@@ -461,7 +463,7 @@ export function createGame(ctx) {
         G.phase = 'wait';
       }
       G.nextOfferAt = Infinity;
-      if (!silent) toast('배차 안받기 — 다시 켤 때까지 새 배차 없음', '', 3200);
+      if (!silent) toast('배차 안받기 — 새 배차 없음 · 연료 무료 주행', '', 3200);
     } else {
       if (G.phase === 'wait') G.nextOfferAt = G.time + 1.2;
       if (!silent) toast('배차 받기 시작 — 곧 새 배차가 도착합니다', 'good');
@@ -852,6 +854,9 @@ export function createGame(ctx) {
       });
     });
   }
+
+  // 배차 OFF(자유 주행) 동안에는 연료가 전혀 줄지 않는다 (player.js physicsStep의 fuelOff 게이트)
+  player.callbacks.fuelPaused = () => !G.dispatchEnabled;
 
   // 초기 상태 반영
   player.setVehicle(save.vehicle);

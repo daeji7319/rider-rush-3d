@@ -142,6 +142,7 @@ const TREE_COLS = [0xffc21f, 0xf2a81a, 0xe8b422, 0xa8c43a, 0xf08a1c, 0xffd23a, 0
 const MAJOR_CLS = { secondary: 5, secondary_link: 4, tertiary: 4, tertiary_link: 3 };
 const SIDEWALK_W = { secondary: 3.4, secondary_link: 2.8, tertiary: 3.0, tertiary_link: 2.4, unclassified: 2.2, residential: 1.9, living_street: 1.7 };
 const CURB_H = 0.14;
+const TILE = 1000; // 가시 거리 컬링용 공간 타일 크기(m)
 
 function pointInPoly(x, z, poly) {
   let inside = false;
@@ -376,7 +377,10 @@ function shapeGeoFromPoly(poly, y, uvScale = 14) {
   return g;
 }
 
-export function buildWorld(scene, renderer, map, nav, opts = {}) {
+// buildWorldGen: 월드 건설을 제너레이터로 수행해 next() 호출 사이에 제어권을 돌려준다.
+//  · 청크 스트리머는 프레임 예산(4~6ms)만큼만 next()를 반복해 메인 스레드 프레임 히치를 없앤다.
+//  · buildWorld(...)는 끝까지 한 번에 실행하는 동기 래퍼(코어 월드·기존 호출부 호환).
+export function* buildWorldGen(scene, renderer, map, nav, opts = {}) {
   const IS_CHUNK = opts.mode === 'chunk';
   const bag = opts.assets || null;
   const GD = (key, make) => sharedAsset(key, make);
@@ -392,11 +396,45 @@ export function buildWorld(scene, renderer, map, nav, opts = {}) {
   const group = new THREE.Group();
   group.name = IS_CHUNK ? 'chunk:' + (opts.chunkKey || '') : 'city';
   scene.add(group);
+  if (opts.onGroup) opts.onGroup(group);
+  yield; // ── 슬라이스 1: 빈 그룹 등록
   const rnd = mulberry32(20261227);
   const dummy = new THREE.Object3D();
   const edges = nav.edges;
   const ghostEdge = (i) => (i >= 0 ? edges[i] : (nav.ghostEdges ? nav.ghostEdges[-i - 1] : null));
   const rect = map.meta.rect; // [xMin, xMax, zMin, zMax]
+  let __y = 0, __y2 = 0; // 제너레이터 분할용 재사용 카운터
+
+  // ── 공간 타일(가시 거리 컬링 단위) ────────────────────────────
+  //  · 무거운 정적 지오메트리(지붕·대지·식재·녹지·상점·가로수·가로등·가로시설)를 1km 타일로 나눠 담고
+  //    안개에 완전히 묻히는 거리 너머의 타일은 통째로 숨긴다(그리기 호출·삼각형 대폭 절감).
+  const tileMap = new Map();
+  function tileAt(x, z) {
+    const tx = Math.floor(x / TILE), tz = Math.floor(z / TILE);
+    const key = tx + '_' + tz;
+    let tl = tileMap.get(key);
+    if (!tl) {
+      tl = { key, rect: [tx * TILE, (tx + 1) * TILE, tz * TILE, (tz + 1) * TILE], objs: [], on: true };
+      tileMap.set(key, tl);
+    }
+    return tl;
+  }
+  function groupByTile(items, xf, zf) {
+    const m = new Map();
+    for (const it of items) {
+      const tl = tileAt(xf(it), zf(it));
+      let g = m.get(tl.key);
+      if (!g) m.set(tl.key, (g = { tile: tl, list: [] }));
+      g.list.push(it);
+    }
+    return m;
+  }
+  function addTileObjs(tile, ...objs) {
+    for (const o of objs) {
+      group.add(o);
+      tile.objs.push(o);
+    }
+  }
   const isBaseRegion = !map.meta.id || map.meta.id === 'hub' || map.meta.id === 'hubchunk'; // 충무공동·혁신도시 전용 랜드마크/진양고 좌표 규칙은 기본 권역에서만
   let skyGroup = null, skyMat = null, stars = null, discMat = null, disc = null, hemi = null, sun = null, hillMat = null, groundMat = null;
 
@@ -598,12 +636,15 @@ export function buildWorld(scene, renderer, map, nav, opts = {}) {
 
   // ── 녹지 (공원·녹지대) ──────────────────────────────────────────
   let greenMat = null;
+  let greenBatch = null;
   {
     const batch = new GeoBatch();
     const nUp = [0, 1, 0];
-    map.green.forEach((g, gi) => {
+    for (let gi = 0; gi < map.green.length; gi++) {
+      if ((gi & 7) === 7) yield;
+      const g = map.green[gi];
       const poly = g.poly;
-      if (poly.length < 3) return;
+      if (poly.length < 3) continue;
       const c = new THREE.Color(g.kind === 'park' || g.kind === 'garden' ? 0x3c6b45 : g.kind === 'school' ? 0x445454 : g.kind === 'pitch' ? 0x4a6a4a : 0x3f6545);
       c.offsetHSL(0, 0, ((gi % 5) - 2) * 0.012);
       const contour = poly.map((p) => new THREE.Vector2(p[0], p[1]));
@@ -618,14 +659,9 @@ export function buildWorld(scene, renderer, map, nav, opts = {}) {
         const a = poly[t[0]], b = poly[t[1]], d = poly[t[2]];
         batch.tri([a[0], y, a[1]], [b[0], y, b[1]], [d[0], y, d[1]], nUp, nUp, nUp, [0, 0], [1, 0], [1, 1], c);
       }
-    });
-    if (!batch.empty) {
-      greenMat = GD('mat.green', () => new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, metalness: 0.0, side: THREE.DoubleSide, envMapIntensity: 0.4 }));
-      const mesh = new THREE.Mesh(batch.build(), greenMat);
-      mesh.receiveShadow = true;
-      mesh.renderOrder = 0;
-      group.add(mesh);
     }
+    // 녹지는 지붕·대지·식재와 함께 'solid' 정적 메시로 병합한다 (finishSolid)
+    if (!batch.empty) greenBatch = batch;
   }
 
   // ── 물 (영천강·연못·갈전천) ─────────────────────────────────────
@@ -641,11 +677,13 @@ export function buildWorld(scene, renderer, map, nav, opts = {}) {
   }));
   {
     const geos = [];
-    map.water.forEach((w, i) => {
-      if (w.poly.length < 3) return;
+    for (let i = 0; i < map.water.length; i++) {
+      if ((i & 3) === 3) yield;
+      const w = map.water[i];
+      if (w.poly.length < 3) continue;
       const g = shapeGeoFromPoly(w.poly, 0.012 + i * 0.0006, 16);
       geos.push(paint(g, 0xffffff));
-    });
+    }
     const wb = new GeoBatch();
     for (const wl of map.waterways) {
       if (wl.kind === 'river') continue; // 영천강은 폴리곤으로 그려짐
@@ -655,11 +693,13 @@ export function buildWorld(scene, renderer, map, nav, opts = {}) {
     if (geos.length) {
       const wgeo = geos.length === 1 ? geos[0] : mergeGeos(geos);
       const wmesh = new THREE.Mesh(wgeo, waterMat);
+      wmesh.name = 'water';
       wmesh.renderOrder = 1;
       group.add(wmesh);
     }
   }
 
+  yield;
   // ── 도로 노면 (실제 OSM 도로 폴리라인 → 리본) ───────────────────
   const asphalt = GD('tex.asphalt', () => makeAsphaltTextures());
   const roadMat = GD('mat.road', () => new THREE.MeshStandardMaterial({
@@ -678,12 +718,15 @@ export function buildWorld(scene, renderer, map, nav, opts = {}) {
   {
     const batch = new GeoBatch();
     const clsTone = { secondary: 1.0, secondary_link: 0.98, tertiary: 0.95, tertiary_link: 0.95, unclassified: 0.9, residential: 0.88, living_street: 0.85 };
+    let __ri = 0;
     for (const e of edges) {
+      if ((__ri++ & 15) === 15) yield;
       const tone = clsTone[e.cls] ?? 0.9;
       const c = new THREE.Color(tone, tone, tone);
       addRibbon(batch, e.pts, e.w, 0.045, c, { uvScale: 8 });
     }
     const roadMesh = new THREE.Mesh(batch.build(), roadMat);
+    roadMesh.name = 'road';
     roadMesh.receiveShadow = true;
     roadMesh.renderOrder = 2;
     group.add(roadMesh);
@@ -693,7 +736,9 @@ export function buildWorld(scene, renderer, map, nav, opts = {}) {
   {
     const rb = new GeoBatch();
     const c = new THREE.Color(0x9aa3b2);
+    let __rai = 0;
     for (const e of edges) {
+      if ((__rai++ & 31) === 31) yield;
       if (!e.bridge) continue;
       addRailRibbon(rb, e.pts, e.w / 2 + 0.25, 0.05, 1.05, c);
       addRailRibbon(rb, e.pts, -(e.w / 2 + 0.25), 0.05, 1.05, c);
@@ -701,6 +746,7 @@ export function buildWorld(scene, renderer, map, nav, opts = {}) {
     if (!rb.empty) {
       const railMat = GD('mat.rail', () => new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.6, metalness: 0.3, side: THREE.DoubleSide }));
       const railMesh = new THREE.Mesh(rb.build(), railMat);
+      railMesh.name = 'rail';
       railMesh.renderOrder = 2;
       group.add(railMesh);
     }
@@ -747,7 +793,9 @@ export function buildWorld(scene, renderer, map, nav, opts = {}) {
       }
       return Math.min(trim, e.len * 0.46);
     };
+    let __swi = 0;
     for (const e of edges) {
+      if ((__swi++ & 15) === 15) yield;
       if (e.bridge) continue;
       const sw = SIDEWALK_W[e.cls] ?? 1.8;
       const t0 = endTrim(e, true);
@@ -786,18 +834,21 @@ export function buildWorld(scene, renderer, map, nav, opts = {}) {
     }
     if (!swBatch.empty) {
       const m = new THREE.Mesh(swBatch.build(), sidewalkMat);
+      m.name = 'sidewalk';
       m.receiveShadow = true;
       m.renderOrder = 2;
       group.add(m);
     }
     if (!cbBatch.empty) {
       const m = new THREE.Mesh(cbBatch.build(), curbMat);
+      m.name = 'curb';
       m.receiveShadow = true;
       m.renderOrder = 2;
       group.add(m);
     }
   }
 
+  yield;
   // ── 도로 표시선 (차선·중앙선·정지선·횡단보도·노면 디테일) ─────────────
   const whiteBatch = new QuadBatch();
   const yellowBatch = new QuadBatch();
@@ -856,7 +907,10 @@ export function buildWorld(scene, renderer, map, nav, opts = {}) {
   const arrowStations = edges.map(() => []);
 
   // ① 차선 페인트 — 도로 폭/등급별 체계
+  {
+  let __li = 0;
   for (const e of edges) {
+    if ((__li++ & 15) === 15) yield;
     const spec = specOf(e);
     const d0 = trimA[e.i], d1 = e.len - trimB[e.i];
     if (d1 - d0 < 1.8) continue;
@@ -881,10 +935,14 @@ export function buildWorld(scene, renderer, map, nav, opts = {}) {
       for (const dv of spec.dividers) paintDashed(whiteBatch, poly, cum, dv.off, dv.w, dv.dash, dv.gap, LINE_Y, dv.mul);
     }
   }
+  }
+  yield;
 
   // ② 신호등 교차로 정지선·횡단보도·진입 화살표
   const cellA = roadMarkAtlas.cells[3];
+  __y = 0;
   for (const sig of nav.signals) {
+    if ((__y++ & 7) === 7) yield;
     const seenDir = [];
     for (const a of nav.adj[sig.n]) {
       if (a.e < 0) continue; // 이 청크가 그리지 않는 이웃 청크 도로
@@ -933,7 +991,9 @@ export function buildWorld(scene, renderer, map, nav, opts = {}) {
     const cellMan = roadMarkAtlas.cells[0];
     const cell30 = roadMarkAtlas.cells[1];
     const cell50 = roadMarkAtlas.cells[2];
+    __y = 0;
     for (const e of edges) {
+      if ((__y++ & 15) === 15) yield;
       if (e.len < 26) continue;
       const spec = specOf(e);
       const ow = isOneWay(e);
@@ -991,16 +1051,19 @@ export function buildWorld(scene, renderer, map, nav, opts = {}) {
   const roadDetailMat = GD('mat.roadDetail', () => new THREE.MeshBasicMaterial({ ...markOpts, map: roadMarkAtlas.tex, transparent: true, depthWrite: false, color: 0xf2f4f8, toneMapped: false }));
   if (whiteBatch.count) {
     const m = new THREE.Mesh(whiteBatch.build(), markWhiteMat);
+    m.name = 'marksWhite';
     m.renderOrder = 3;
     group.add(m);
   }
   if (yellowBatch.count) {
     const m = new THREE.Mesh(yellowBatch.build(), markYellowMat);
+    m.name = 'marksYellow';
     m.renderOrder = 3;
     group.add(m);
   }
   if (detailBatch.count) {
     const m = new THREE.Mesh(detailBatch.build(), roadDetailMat);
+    m.name = 'roadDetail';
     m.renderOrder = 3;
     group.add(m);
   }
@@ -1009,7 +1072,9 @@ export function buildWorld(scene, renderer, map, nav, opts = {}) {
   const SW_OF = (e) => SIDEWALK_W[e.cls] ?? 1.8;
   const RCELL = 32;
   const roadGrid = new Map();
+  __y = 0;
   for (const e of edges) {
+    if ((__y++ & 31) === 31) yield;
     const clr = e.w / 2 + SW_OF(e);
     const pad = clr + 34;
     for (let k = 0; k < e.pts.length - 1; k++) {
@@ -1182,6 +1247,7 @@ export function buildWorld(scene, renderer, map, nav, opts = {}) {
     }
   }
 
+  yield;
   // 건물 정보(충돌·간판용)
   const colliders = [];
   const built = [];
@@ -1193,13 +1259,16 @@ export function buildWorld(scene, renderer, map, nav, opts = {}) {
   const SHOP_GROUND = [0, 0, 1, 2, 3, 4, 5, 6, 7];
   const OFFICE_GROUND = [8, 9, 8, 1];
 
-  map.buildings.forEach((b, bi) => {
+  __y = 0;
+  for (let bi = 0; bi < map.buildings.length; bi++) {
+    yield; // 건물 1동마다 제어권 반환
+    const b = map.buildings[bi];
     const poly = b.poly;
     const n = poly.length;
-    if (n < 3) return;
+    if (n < 3) continue;
     const made = makeEdges(poly);
     const bEdges = made.edges;
-    if (!bEdges.length) return;
+    if (!bEdges.length) continue;
     const sgn = made.sgn;
     const area = made.area;
     let minX = 1e9, maxX = -1e9, minZ = 1e9, maxZ = -1e9;
@@ -1621,7 +1690,8 @@ export function buildWorld(scene, renderer, map, nav, opts = {}) {
     built.push(info);
     builtById.set(bi, info);
     builtByOsmId.set(b.id, info);
-  });
+  }
+  yield;
   const buildingColliders = colliders.slice();
 
   // ── 랜드마크 ① 롯데몰 진주점: 대형 백화점 매스 맞춤 파사드 ──────────
@@ -1786,50 +1856,19 @@ export function buildWorld(scene, renderer, map, nav, opts = {}) {
     signBatch, roofDetailBatch, lotBatch, signCellByName,
   });
 
-  function finishMesh(batch, mats, castShadow) {
+  function finishMesh(batch, mats, castShadow, name) {
     const g = batch.build();
     const mesh = new THREE.Mesh(g, mats);
+    mesh.name = name || '';
     mesh.castShadow = castShadow;
     mesh.receiveShadow = false;
     mesh.renderOrder = 1;
     group.add(mesh);
     return mesh;
   }
-  // 큰 배치를 공간 청크(N×N)로 쪼개 프러스텀 컬링이 되게 한다 (드로우콜 소폭 증가, 삼각형 대폭 절감)
-  function finishChunked(batch, mat, N, castShadow) {
-    const P = batch.pos, Nn = batch.nor, U = batch.uv, C = batch.col;
-    const nTri = P.length / 9;
-    const x0 = rect[0], z0 = rect[2];
-    const sx = (rect[1] - rect[0]) / N, sz = (rect[3] - rect[2]) / N;
-    const B = [];
-    for (let i = 0; i < N * N; i++) B.push({ pos: [], nor: [], uv: [], col: [] });
-    for (let t = 0; t < nTri; t++) {
-      const i9 = t * 9, i6 = t * 6;
-      const mx = (P[i9] + P[i9 + 3] + P[i9 + 6]) / 3;
-      const mz = (P[i9 + 2] + P[i9 + 5] + P[i9 + 8]) / 3;
-      let gx = Math.floor((mx - x0) / sx); gx = gx < 0 ? 0 : gx >= N ? N - 1 : gx;
-      let gz = Math.floor((mz - z0) / sz); gz = gz < 0 ? 0 : gz >= N ? N - 1 : gz;
-      const b = B[gz * N + gx];
-      for (let k = 0; k < 9; k++) { b.pos.push(P[i9 + k]); b.nor.push(Nn[i9 + k]); b.col.push(C[i9 + k]); }
-      for (let k = 0; k < 6; k++) { b.uv.push(U[i6 + k]); }
-    }
-    for (const b of B) {
-      if (!b.pos.length) continue;
-      const g = new THREE.BufferGeometry();
-      g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(b.pos), 3));
-      g.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(b.nor), 3));
-      g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(b.uv), 2));
-      g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(b.col), 3));
-      g.computeBoundingSphere();
-      const m = new THREE.Mesh(g, mat);
-      m.castShadow = castShadow;
-      m.receiveShadow = false;
-      m.renderOrder = 1;
-      group.add(m);
-    }
-  }
-  wallBatches.forEach((b, i) => {
-    if (b.empty) return;
+  for (let i = 0; i < wallBatches.length; i++) {
+    const b = wallBatches[i];
+    if (b.empty) continue;
     const st = facadeStyles[i];
     const glassy = !!st.glassy;
     const mat = GD('mat.facade' + i, () => new THREE.MeshStandardMaterial({
@@ -1844,29 +1883,32 @@ export function buildWorld(scene, renderer, map, nav, opts = {}) {
       side: THREE.DoubleSide,
     }));
     facadeMats.push(mat);
-    finishMesh(b, mat, true);
-  });
-  if (!roofBatch.empty) finishMesh(roofBatch, roofMat, true);
-  if (!roofDetailBatch.empty) finishChunked(roofDetailBatch, roofDetailMat, 4, true);
+    finishMesh(b, mat, true, 'facade' + i);
+    yield;
+  }
+  // 지붕·옥상 디테일은 대지·식재·상점 몸체와 함께 아래 finishSolid()에서 하나로 병합
   if (!groundBatch.empty) {
-    const m = finishMesh(groundBatch, groundFacadeMat, false);
+    const m = finishMesh(groundBatch, groundFacadeMat, false, 'groundFacade');
     m.receiveShadow = true;
   }
   if (!landmarkBatch.empty) {
-    const m = finishMesh(landmarkBatch, landmarkMat, true);
+    const m = finishMesh(landmarkBatch, landmarkMat, true, 'landmark');
     m.receiveShadow = true;
   }
   if (dongBatch.pos.length) {
     const m = new THREE.Mesh(dongBatch.build(), dongMat);
+    m.name = 'dong';
     m.renderOrder = 4;
     group.add(m);
   }
   if (lotteSignBatch.pos.length) {
     const m = new THREE.Mesh(lotteSignBatch.build(), lotteSignMat);
+    m.name = 'lotteSign';
     m.renderOrder = 5;
     group.add(m);
   }
 
+  yield;
   // ── 사실 기반 건물 간판 (OSM에서 검증된 실제 상호·건물명만) ─────────
   // · map.signs: POI가 실제로 들어 있는 OSM 건물(인필 제외)에 1:1로 매칭된 간판 목록
   // · 간판 텍스트는 OSM name/name:ko·OSM 건물명에서만 온다 — 지어낸 간판 0개
@@ -1903,7 +1945,9 @@ export function buildWorld(scene, renderer, map, nav, opts = {}) {
       wallSignCount++;
     }
   }
+  __y = 0;
   for (const [bid, list] of signsByBid) {
+    if ((__y++ & 7) === 7) yield;
     const info = builtByOsmId.get(bid);
     if (!info || info.isJinyang || info.isLotte || info.lmKind) continue; // 진양고·롯데몰·랜드마크 확장은 전용 사인
     // 간판면: 'facing' 플래그는 도로에서 9.5m 넘게 후퇴한 건물에서 전부 false가 되므로,
@@ -1975,6 +2019,7 @@ export function buildWorld(scene, renderer, map, nav, opts = {}) {
     }
   }
 
+  yield;
   // ── 픽업 상점: 인도 위 입체 3D 상가 건물 ─────────────────────────
   // 앞면(유리 진열창 + 기둥 + 파사드) · 좌우/뒷벽 · 지붕 난간 · 실외기 · 문틀 · 돌출간판 · 소품
   const shopBodyBatch = new GeoBatch();
@@ -2054,8 +2099,11 @@ export function buildWorld(scene, renderer, map, nav, opts = {}) {
     return best;
   }
 
-  map.shops.forEach((s) => {
-    if (s.fx === undefined) return;
+  __y = 0;
+  for (let si = 0; si < map.shops.length; si++) {
+    if ((__y++ & 1) === 1) yield;
+    const s = map.shops[si];
+    if (s.fx === undefined) continue;
     const nx = s.nx, nz = s.nz;
     const tx = -nz, tz = nx;
     const ox = -nx, oz = -nz; // 가게 → 도로 쪽(간판이 바라보는 방향)
@@ -2269,18 +2317,13 @@ export function buildWorld(scene, renderer, map, nav, opts = {}) {
       h: H,
     });
     shopHeights.set(s.id, H + parapet);
-  });
-  let shopBodyMat = null, shopAwningMat = null, shopPoolMat = null, shopPoolMesh = null;
-  if (!shopBodyBatch.empty) {
-    shopBodyMat = GD('mat.shopBody', () => new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.78, metalness: 0.04, side: THREE.DoubleSide, envMapIntensity: 0.85 }));
-    const m = new THREE.Mesh(shopBodyBatch.build(), shopBodyMat);
-    m.castShadow = true;
-    m.renderOrder = 1;
-    group.add(m);
   }
+  let shopBodyMat = null, shopAwningMat = null, shopPoolMat = null, shopPoolMesh = null;
+  // 상점 몸체는 finishSolid()에서 지붕·대지와 병합
   if (!shopAwningBatch.empty) {
     shopAwningMat = GD('mat.shopAwning', () => new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide, fog: true }));
     const m = new THREE.Mesh(shopAwningBatch.build(), shopAwningMat);
+    m.name = 'shopAwning';
     m.renderOrder = 5;
     group.add(m);
   }
@@ -2298,20 +2341,24 @@ export function buildWorld(scene, renderer, map, nav, opts = {}) {
   const busAdMat = GD('mat.busAd', () => new THREE.MeshBasicMaterial({ map: busAdAtlas.tex, vertexColors: true, fog: true }));
   if (signBatch.pos.length) {
     const m = new THREE.Mesh(signBatch.build(), signMat);
+    m.name = 'sign';
     m.renderOrder = 5;
     group.add(m);
   }
   if (storeBatch.pos.length) {
     const m = new THREE.Mesh(storeBatch.build(), storeMat);
+    m.name = 'store';
     m.renderOrder = 5;
     group.add(m);
   }
   if (bladeBatch.pos.length) {
     const m = new THREE.Mesh(bladeBatch.build(), bladeMat);
+    m.name = 'blade';
     m.renderOrder = 5;
     group.add(m);
   }
 
+  yield;
   // ── 대지 정비: 주차장·광장·텃밭·담장·가로변 생울타리 ─────────────
   let plantMat = null;
   {
@@ -2502,7 +2549,9 @@ export function buildWorld(scene, renderer, map, nav, opts = {}) {
       const tmp = roadList[i]; roadList[i] = roadList[j]; roadList[j] = tmp;
     }
     let nPark = 0, nPlaza = 0, nGarden = 0, nFence = 0, nHedge = 0;
+    __y = 0;
     for (const e of roadList) {
+      if ((__y++ & 1) === 1) yield;
       const sw = SW_OF(e);
       const baseOff = e.w / 2 + sw;
       const pts = e.pts;
@@ -2516,6 +2565,7 @@ export function buildWorld(scene, renderer, map, nav, opts = {}) {
         const dx = (bx - ax) / segL, dz = (bz - az) / segL;
         const rx = -dz, rz = dx; // 진행 방향 오른쪽 법선
         while (next <= acc + segL) {
+          if ((++__y2 & 7) === 0) yield; // 대지 소품 몇 개마다 제어권 반환
           const t = (next - acc) / segL;
           const sx = ax + dx * segL * t, sz = az + dz * segL * t;
           const nx = rx * side, nz = rz * side; // 도로 바깥 → 대지 안쪽
@@ -2601,7 +2651,9 @@ export function buildWorld(scene, renderer, map, nav, opts = {}) {
 
         // ── 가로변 완충녹지: 빈 대지 앞 잔디 띠 + 관목 + 가로수 ──
     let nBuf = 0;
+    __y = 0;
     for (const e of roadList) {
+      if ((__y++ & 1) === 1) yield;
       const sw = SW_OF(e);
       const baseOff = e.w / 2 + sw;
       const pts = e.pts;
@@ -2614,6 +2666,7 @@ export function buildWorld(scene, renderer, map, nav, opts = {}) {
         const dx = (bx - ax) / segL, dz = (bz - az) / segL;
         const rx = -dz, rz = dx;
         while (next <= acc + segL && nBuf < 700) {
+          if ((++__y2 & 7) === 0) yield;
           const t = (next - acc) / segL;
           const sx = ax + dx * segL * t, sz = az + dz * segL * t;
           const nx = rx * side, nz = rz * side;
@@ -2635,29 +2688,122 @@ export function buildWorld(scene, renderer, map, nav, opts = {}) {
       }
     }
 
-    if (!lotBatch.empty) {
-      const lotMat = GD('mat.lot', () => new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.93, metalness: 0.02, envMapIntensity: 0.5, side: THREE.DoubleSide }));
-      const m = new THREE.Mesh(lotBatch.build(), lotMat);
-      m.receiveShadow = true;
-      m.renderOrder = 1;
-      group.add(m);
+  }
+
+  // ── 'solid' 정적 메시 병합 ─────────────────────────────────────
+  //  지붕·옥상 디테일·녹지·대지·식재·상점 몸체는 모두 같은 종류의 무지도(vertexColors) 표준 재질이라
+  //  한 청크당 메시 하나로 합쳐 드로우콜을 크게 줄인다 (기존: 옥상 디테일만 4×4=16개 드로우콜).
+  function* finishSolidGen() {
+    const solidMat = GD('mat.solid', () => new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.88, metalness: 0.05, envMapIntensity: 0.6, side: THREE.DoubleSide }));
+    const rc = roofMat.color;
+    const parts = [];
+    const add = (b, mul) => {
+      if (!b || b.empty) return;
+      if (mul) {
+        const c = b.col;
+        for (let i = 0; i < c.length; i += 3) { c[i] *= mul.r; c[i + 1] *= mul.g; c[i + 2] *= mul.b; }
+      }
+      parts.push(b);
+    };
+    add(greenBatch, null);
+    add(roofBatch, rc);
+    add(roofDetailBatch, null);
+    add(lotBatch, null);
+    add(plantBatch, null);
+    add(shopBodyBatch, null);
+    if (!parts.length) return;
+    yield* splitSolidTilesGen(parts, solidMat);
+  }
+  yield* finishSolidGen();
+
+  // 병합한 'solid' 정적 배치를 1km 타일별 지오메트리로 분할 (2패스: 타일별 개수 집계 → 복사)
+  function* splitSolidTilesGen(parts, mat) {
+    let totalTri = 0;
+    for (const b of parts) totalTri += b.pos.length / 9;
+    if (!totalTri) return;
+    const tileIdx = new Int32Array(totalTri);
+    const keys = [];
+    const keyMap = new Map();
+    let ti = 0;
+    __y2 = 0;
+    for (const b of parts) {
+      const P = b.pos;
+      const n = P.length / 9;
+      for (let t = 0; t < n; t++) {
+        if ((++__y2 & 8191) === 0) yield; // 8천 삼각형마다 제어권 반환
+        const i = t * 9;
+        const mx = (P[i] + P[i + 3] + P[i + 6]) * 0.3333333;
+        const mz = (P[i + 2] + P[i + 5] + P[i + 8]) * 0.3333333;
+        const tx = Math.floor(mx / TILE), tz = Math.floor(mz / TILE);
+        const k = (tx + 1000) * 100000 + (tz + 1000);
+        let ki = keyMap.get(k);
+        if (ki === undefined) {
+          ki = keys.length;
+          keyMap.set(k, ki);
+          keys.push([tx, tz]);
+        }
+        tileIdx[ti++] = ki;
+      }
     }
-    if (!plantBatch.empty) {
-      plantMat = GD('mat.plant', () => new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.93, metalness: 0, envMapIntensity: 0.4, side: THREE.DoubleSide }));
-      const m = new THREE.Mesh(plantBatch.build(), plantMat);
-      m.castShadow = true;
-      m.renderOrder = 1;
-      group.add(m);
+    yield;
+    const nTiles = keys.length;
+    const cnt = new Int32Array(nTiles);
+    for (let t = 0; t < totalTri; t++) cnt[tileIdx[t]]++;
+    const bufs = [];
+    for (let i = 0; i < nTiles; i++) {
+      const c = cnt[i];
+      bufs.push({ pos: new Float32Array(c * 9), nor: new Float32Array(c * 9), col: new Float32Array(c * 9), uv: new Float32Array(c * 6), cur: 0 });
+    }
+    const colCount = new Int32Array(nTiles);
+    ti = 0;
+    __y2 = 0;
+    for (const b of parts) {
+      const P = b.pos, Nn = b.nor, U = b.uv, C = b.col;
+      const n = P.length / 9;
+      for (let t = 0; t < n; t++) {
+        if ((++__y2 & 4095) === 0) yield; // 4천 삼각형 복사마다 제어권 반환
+        const ki = tileIdx[ti++];
+        const dst = bufs[ki];
+        const c = dst.cur++;
+        const p0 = t * 9, o9 = c * 9, o6 = c * 6;
+        for (let k = 0; k < 9; k++) {
+          dst.pos[o9 + k] = P[p0 + k];
+          dst.nor[o9 + k] = Nn[p0 + k];
+          dst.col[o9 + k] = C[p0 + k];
+        }
+        for (let k = 0; k < 6; k++) dst.uv[o6 + k] = U[t * 6 + k];
+      }
+      b.pos = null; b.nor = null; b.col = null; b.uv = null;
+    }
+    for (let ki = 0; ki < nTiles; ki++) {
+      const dst = bufs[ki];
+      if (!dst.cur) continue;
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.BufferAttribute(dst.pos, 3));
+      g.setAttribute('normal', new THREE.BufferAttribute(dst.nor, 3));
+      g.setAttribute('uv', new THREE.BufferAttribute(dst.uv, 2));
+      g.setAttribute('color', new THREE.BufferAttribute(dst.col, 3));
+      g.computeBoundingSphere();
+      const mesh = new THREE.Mesh(g, mat);
+      mesh.name = 'solid';
+      mesh.castShadow = true;
+      mesh.receiveShadow = false;
+      mesh.renderOrder = 1;
+      const kk = keys[ki];
+      addTileObjs(tileAt(kk[0] * TILE + 1, kk[1] * TILE + 1), mesh);
     }
   }
 
+  yield;
   // ── 가로등 (도로변) ────────────────────────────────────────────
   const streetLights = [];
   {
     const list = edges
       .filter((e) => !e.bridge && (MAJOR_CLS[e.cls] || (e.cls === 'residential' && e.len > 45)))
       .sort((a, b) => (MAJOR_CLS[b.cls] || 0) - (MAJOR_CLS[a.cls] || 0) || b.len - a.len);
+    __y = 0;
     outer: for (const e of list) {
+      if ((__y++ & 3) === 3) yield;
       const step = 46;
       const sw = SIDEWALK_W[e.cls] ?? 1.9;
       const pts = e.pts;
@@ -2702,46 +2848,14 @@ export function buildWorld(scene, renderer, map, nav, opts = {}) {
   let lampGlowMat = null;
   let lampHeadMat = null;
   if (streetLights.length) {
-    const n = streetLights.length;
     const poleGeo = new THREE.CylinderGeometry(0.09, 0.14, 8.2, 6);
     const headGeo = new THREE.BoxGeometry(0.36, 0.14, 0.85);
     const armGeo = new THREE.BoxGeometry(0.1, 0.1, 2.5);
     const poleMat = GD('mat.pole', () => new THREE.MeshStandardMaterial({ color: 0x3a3f4a, roughness: 0.6, metalness: 0.5 }));
     lampHeadMat = GD('mat.lampHead', () => new THREE.MeshBasicMaterial({ color: 0xffe6c0, toneMapped: false }));
-    const poles = new THREE.InstancedMesh(poleGeo, poleMat, n);
-    const arms = new THREE.InstancedMesh(armGeo, poleMat, n);
-    const heads = new THREE.InstancedMesh(headGeo, lampHeadMat, n);
-    const glowArr = new Float32Array(n * 3);
-    const pa = new Float32Array(n * 3);
-    for (let i = 0; i < n; i++) {
-      const L = streetLights[i];
-      const ry = Math.atan2(L.out.x, L.out.z);
-      dummy.rotation.set(0, 0, 0);
-      dummy.scale.set(1, 1, 1);
-      dummy.position.set(L.x, 4.1 + CURB_H, L.z);
-      dummy.updateMatrix();
-      poles.setMatrixAt(i, dummy.matrix);
-      dummy.position.set(L.x + L.out.x * 1.25, 8.28 + CURB_H, L.z + L.out.z * 1.25);
-      dummy.rotation.set(0, ry, 0);
-      dummy.updateMatrix();
-      arms.setMatrixAt(i, dummy.matrix);
-      dummy.position.set(L.x + L.out.x * 2.3, 8.2 + CURB_H, L.z + L.out.z * 2.3);
-      dummy.updateMatrix();
-      heads.setMatrixAt(i, dummy.matrix);
-      pa[i * 3] = dummy.position.x;
-      pa[i * 3 + 1] = 8.0 + CURB_H;
-      pa[i * 3 + 2] = dummy.position.z;
-      glowArr[i * 3] = 1;
-      glowArr[i * 3 + 1] = 0.86;
-      glowArr[i * 3 + 2] = 0.64;
-    }
-    poles.instanceMatrix.needsUpdate = true;
-    arms.instanceMatrix.needsUpdate = true;
-    heads.instanceMatrix.needsUpdate = true;
-    group.add(poles, arms, heads);
-    const pg = new THREE.BufferGeometry();
-    pg.setAttribute('position', new THREE.BufferAttribute(pa, 3));
-    pg.setAttribute('color', new THREE.BufferAttribute(glowArr, 3));
+    // 기둥 + 팔을 하나의 인스턴스 지오메트리로 병합 (인스턴스 원점 = 기둥 중심 4.1+CURB_H, +z = 팔 방향)
+    armGeo.translate(0, 4.18, 1.25);
+    const poleArmGeo = mergeGeos([poleGeo, armGeo]);
     lampGlowMat = GD('mat.lampGlow', () => new THREE.PointsMaterial({
       map: glowTex,
       size: 3.1,
@@ -2753,10 +2867,43 @@ export function buildWorld(scene, renderer, map, nav, opts = {}) {
       toneMapped: false,
       fog: false,
     }));
-    const pts = new THREE.Points(pg, lampGlowMat);
-    pts.frustumCulled = false;
-    pts.renderOrder = 3;
-    group.add(pts);
+    for (const grp of groupByTile(streetLights, (L) => L.x, (L) => L.z).values()) {
+      const list = grp.list, n = list.length;
+      const poles = new THREE.InstancedMesh(poleArmGeo, poleMat, n);
+      poles.name = 'lamps';
+      const heads = new THREE.InstancedMesh(headGeo, lampHeadMat, n);
+      heads.name = 'lampHeads';
+      const glowArr = new Float32Array(n * 3);
+      const pa = new Float32Array(n * 3);
+      for (let i = 0; i < n; i++) {
+        const L = list[i];
+        const ry = Math.atan2(L.out.x, L.out.z);
+        dummy.scale.set(1, 1, 1);
+        dummy.position.set(L.x, 4.1 + CURB_H, L.z);
+        dummy.rotation.set(0, ry, 0);
+        dummy.updateMatrix();
+        poles.setMatrixAt(i, dummy.matrix);
+        dummy.position.set(L.x + L.out.x * 2.3, 8.2 + CURB_H, L.z + L.out.z * 2.3);
+        dummy.updateMatrix();
+        heads.setMatrixAt(i, dummy.matrix);
+        pa[i * 3] = dummy.position.x;
+        pa[i * 3 + 1] = 8.0 + CURB_H;
+        pa[i * 3 + 2] = dummy.position.z;
+        glowArr[i * 3] = 1;
+        glowArr[i * 3 + 1] = 0.86;
+        glowArr[i * 3 + 2] = 0.64;
+      }
+      poles.instanceMatrix.needsUpdate = true;
+      heads.instanceMatrix.needsUpdate = true;
+      const pg = new THREE.BufferGeometry();
+      pg.setAttribute('position', new THREE.BufferAttribute(pa, 3));
+      pg.setAttribute('color', new THREE.BufferAttribute(glowArr, 3));
+      const pts = new THREE.Points(pg, lampGlowMat);
+      pts.name = 'lampGlowPts';
+      pts.frustumCulled = false;
+      pts.renderOrder = 3;
+      addTileObjs(grp.tile, poles, heads, pts);
+    }
   }
 
   // ── 젖은 노면 반사 + 빛 웅덩이 ─────────────────────────────────
@@ -2772,6 +2919,7 @@ export function buildWorld(scene, renderer, map, nav, opts = {}) {
     fog: false,
   }));
   const streakMesh = new THREE.Mesh(streakBatch.build(false), streakMat);
+  streakMesh.name = 'streak';
   streakMesh.renderOrder = 3;
   streakMesh.frustumCulled = false;
   group.add(streakMesh);
@@ -2787,14 +2935,18 @@ export function buildWorld(scene, renderer, map, nav, opts = {}) {
     fog: false,
   }));
   const poolMesh = new THREE.Mesh(poolBatch.build(false), poolMat);
+  poolMesh.name = 'pool';
   poolMesh.renderOrder = 3;
   poolMesh.frustumCulled = false;
   group.add(poolMesh);
 
+  yield;
   // ── 가로수 (녹지 + 가로변 가로수 + 보호판) ──────────────────────
   const trees = lotTrees.slice();
   {
+    __y = 0;
     for (const g of map.green) {
+      if ((__y++ & 3) === 3) yield;
       const poly = g.poly;
       if (poly.length < 3) continue;
       const area = polyArea(poly);
@@ -2825,7 +2977,9 @@ export function buildWorld(scene, renderer, map, nav, opts = {}) {
       const j = Math.floor(rnd() * (i + 1));
       const tmp = major[i]; major[i] = major[j]; major[j] = tmp;
     }
+    __y = 0;
     for (const e of major) {
+      if ((__y++ & 3) === 3) yield;
       if (trees.length >= (IS_CHUNK ? 230 : 470)) break;
       const sw = SIDEWALK_W[e.cls] ?? 2.0;
       const treeOff = e.w / 2 + Math.max(0.95, Math.min(1.65, sw - 0.45));
@@ -2864,57 +3018,71 @@ export function buildWorld(scene, renderer, map, nav, opts = {}) {
       emissiveIntensity: 0.3,
     }));
     const foliageGeo = new THREE.IcosahedronGeometry(1, 1);
-    const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, trees.length);
     const BLOBS = 3;
-    const blobs = new THREE.InstancedMesh(foliageGeo, foliageMat, trees.length * BLOBS);
     const col = new THREE.Color();
     const offs = [
       [0, 4.55, 0, 1.95],
       [0.92, 3.95, 0.5, 1.5],
       [-0.85, 5.1, -0.32, 1.42],
     ];
-    trees.forEach((t, i) => {
-      dummy.rotation.set(0, t.r, 0);
-      dummy.scale.set(t.s, t.s, t.s);
-      dummy.position.set(t.x, 1.8 * t.s + (t.street ? CURB_H : 0), t.z);
-      dummy.updateMatrix();
-      trunks.setMatrixAt(i, dummy.matrix);
-      const base = t.street ? CURB_H : 0.02;
-      offs.forEach((o, k) => {
-        const ox = o[0] * t.s * Math.cos(t.r) - o[2] * t.s * Math.sin(t.r);
-        const oz = o[0] * t.s * Math.sin(t.r) + o[2] * t.s * Math.cos(t.r);
-        dummy.position.set(t.x + ox, base + o[1] * t.s, t.z + oz);
-        dummy.rotation.set(t.r * 1.3, t.r + k * 1.1, 0.3 * k);
-        dummy.scale.set(o[3] * t.s, o[3] * t.s * 0.86, o[3] * t.s);
+    // 타일별로 나눠 안개 너머 타일의 가로수는 통째로 숨긴다
+    for (const grp of groupByTile(trees, (t) => t.x, (t) => t.z).values()) {
+      const list = grp.list, n = list.length;
+      const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, n);
+      const blobs = new THREE.InstancedMesh(foliageGeo, foliageMat, n * BLOBS);
+      for (let i = 0; i < n; i++) {
+        const t = list[i];
+        dummy.rotation.set(0, t.r, 0);
+        dummy.scale.set(t.s, t.s, t.s);
+        dummy.position.set(t.x, 1.8 * t.s + (t.street ? CURB_H : 0), t.z);
         dummy.updateMatrix();
-        blobs.setMatrixAt(i * BLOBS + k, dummy.matrix);
-        col.setHex(t.c);
-        col.offsetHSL(0, 0, (k - 1) * 0.035);
-        blobs.setColorAt(i * BLOBS + k, col);
-      });
-      if (t.street) {
-        // 가로수 보호판 (철제 그레이팅)
-        grateBatch.add(t.x, t.z, 1.42, 1.42, CURB_H + 0.008, t.r, 0xffffff);
+        trunks.setMatrixAt(i, dummy.matrix);
+        const base = t.street ? CURB_H : 0.02;
+        for (let k = 0; k < BLOBS; k++) {
+          const o = offs[k];
+          const ox = o[0] * t.s * Math.cos(t.r) - o[2] * t.s * Math.sin(t.r);
+          const oz = o[0] * t.s * Math.sin(t.r) + o[2] * t.s * Math.cos(t.r);
+          dummy.position.set(t.x + ox, base + o[1] * t.s, t.z + oz);
+          dummy.rotation.set(t.r * 1.3, t.r + k * 1.1, 0.3 * k);
+          dummy.scale.set(o[3] * t.s, o[3] * t.s * 0.86, o[3] * t.s);
+          dummy.updateMatrix();
+          blobs.setMatrixAt(i * BLOBS + k, dummy.matrix);
+          col.setHex(t.c);
+          col.offsetHSL(0, 0, (k - 1) * 0.035);
+          blobs.setColorAt(i * BLOBS + k, col);
+        }
       }
-    });
-    trunks.castShadow = true;
-    blobs.castShadow = true;
-    blobs.instanceColor.needsUpdate = true;
-    group.add(trunks, blobs);
+      for (const t of list) {
+        if (t.street) {
+          // 가로수 보호판 (철제 그레이팅) — 바닥 배치는 청크 단위 1메시
+          grateBatch.add(t.x, t.z, 1.42, 1.42, CURB_H + 0.008, t.r, 0xffffff);
+        }
+      }
+      trunks.name = 'trunks';
+      blobs.name = 'blobs';
+      trunks.castShadow = true;
+      blobs.castShadow = true;
+      blobs.instanceColor.needsUpdate = true;
+      addTileObjs(grp.tile, trunks, blobs);
+    }
   }
   let grateMesh = null;
   if (grateBatch.count) {
     const grateMat = GD('mat.grate', () => new THREE.MeshBasicMaterial({ map: grateTex, vertexColors: true, transparent: true, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }));
     grateMesh = new THREE.Mesh(grateBatch.build(false), grateMat);
+    grateMesh.name = 'grate';
     grateMesh.renderOrder = 3;
     group.add(grateMesh);
   }
 
+  yield;
   // ── 도시 가구: 볼라드 · 전신주·전선 · 버스정류장 · 공원 벤치/쓰레기통/자전거 거치대 ──
   // ① 교차로 볼라드 (신호등 교차로 모서리)
   {
     const pts = [];
+    __y = 0;
     for (const sig of nav.signals) {
+      if ((__y++ & 7) === 7) yield;
       for (const a of nav.adj[sig.n]) {
         if (a.e < 0) continue;
         const e = edges[a.e];
@@ -2940,18 +3108,22 @@ export function buildWorld(scene, renderer, map, nav, opts = {}) {
       const g1 = paint(new THREE.CylinderGeometry(0.075, 0.09, 0.82, 8), 0x3c424a, { y: 0.41 });
       const g2 = paint(new THREE.CylinderGeometry(0.086, 0.086, 0.1, 8), 0xd8d2c0, { y: 0.64 });
       const geo = mergeGeos([g1, g2]);
-      const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.55, metalness: 0.35 });
-      const mesh = new THREE.InstancedMesh(geo, mat, pts.length);
-      pts.forEach((p, i) => {
-        dummy.position.set(p[0], CURB_H, p[1]);
-        dummy.rotation.set(0, 0, 0);
-        dummy.scale.set(1, 1, 1);
-        dummy.updateMatrix();
-        mesh.setMatrixAt(i, dummy.matrix);
-      });
-      mesh.instanceMatrix.needsUpdate = true;
-      mesh.castShadow = false;
-      group.add(mesh);
+      const mat = GD('mat.bollard', () => new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.55, metalness: 0.35 }));
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(1, 1, 1);
+      for (const grp of groupByTile(pts, (p) => p[0], (p) => p[1]).values()) {
+        const list = grp.list;
+        const mesh = new THREE.InstancedMesh(geo, mat, list.length);
+        mesh.name = 'bollards';
+        for (let i = 0; i < list.length; i++) {
+          dummy.position.set(list[i][0], CURB_H, list[i][1]);
+          dummy.updateMatrix();
+          mesh.setMatrixAt(i, dummy.matrix);
+        }
+        mesh.instanceMatrix.needsUpdate = true;
+        mesh.castShadow = false;
+        addTileObjs(grp.tile, mesh);
+      }
     }
   }
   // ② 전신주 + 전선 (주거·이면도로)
@@ -2959,7 +3131,9 @@ export function buildWorld(scene, renderer, map, nav, opts = {}) {
     const poleList = [];
     const wirePts = [];
     const list = edges.filter((e) => !e.bridge && (e.cls === 'residential' || e.cls === 'unclassified' || e.cls === 'tertiary' || e.cls === 'living_street') && e.len > 26);
+    __y = 0;
     for (const e of list) {
+      if ((__y++ & 3) === 3) yield;
       if (poleList.length >= 210) break;
       const sw = SIDEWALK_W[e.cls] ?? 1.9;
       const off = e.w / 2 + Math.max(0.7, sw - 0.35);
@@ -3010,23 +3184,29 @@ export function buildWorld(scene, renderer, map, nav, opts = {}) {
         paint(new THREE.BoxGeometry(0.3, 0.42, 0.26), 0x6c7078, { y: 6.7, x: 0.19 }),
       ];
       const geo = mergeGeos(parts);
-      const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.86, metalness: 0.05 });
-      const mesh = new THREE.InstancedMesh(geo, mat, poleList.length);
-      poleList.forEach((p, i) => {
-        dummy.position.set(p.x, CURB_H, p.z);
-        dummy.rotation.set(0, Math.atan2(p.px, p.pz), 0);
-        dummy.scale.set(1, 1, 1);
-        dummy.updateMatrix();
-        mesh.setMatrixAt(i, dummy.matrix);
-      });
-      mesh.instanceMatrix.needsUpdate = true;
-      group.add(mesh);
+      const mat = GD('mat.utilityPole', () => new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.86, metalness: 0.05 }));
+      dummy.scale.set(1, 1, 1);
+      for (const grp of groupByTile(poleList, (p) => p.x, (p) => p.z).values()) {
+        const list = grp.list;
+        const mesh = new THREE.InstancedMesh(geo, mat, list.length);
+        mesh.name = 'utilityPoles';
+        for (let i = 0; i < list.length; i++) {
+          const p = list[i];
+          dummy.position.set(p.x, CURB_H, p.z);
+          dummy.rotation.set(0, Math.atan2(p.px, p.pz), 0);
+          dummy.updateMatrix();
+          mesh.setMatrixAt(i, dummy.matrix);
+        }
+        mesh.instanceMatrix.needsUpdate = true;
+        addTileObjs(grp.tile, mesh);
+      }
     }
     if (wirePts.length) {
       const wg = new THREE.BufferGeometry();
       wg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(wirePts), 3));
-      const wm = new THREE.LineBasicMaterial({ color: 0x1b1d22, transparent: true, opacity: 0.62, fog: true });
+      const wm = GD('mat.wire', () => new THREE.LineBasicMaterial({ color: 0x1b1d22, transparent: true, opacity: 0.62, fog: true }));
       const wires = new THREE.LineSegments(wg, wm);
+      wires.name = 'wires';
       wires.frustumCulled = false;
       wires.renderOrder = 3;
       group.add(wires);
@@ -3038,7 +3218,9 @@ export function buildWorld(scene, renderer, map, nav, opts = {}) {
     const steel = new THREE.Color(0x2c313a), roofC = new THREE.Color(0x39404c), benchC = new THREE.Color(0x6b563e);
     let nShelter = 0;
     const list = edges.filter((e) => !e.bridge && e.cls === 'secondary' && e.len > 90).sort((a, b) => b.len - a.len);
+    __y = 0;
     for (const e of list) {
+      if ((__y++ & 1) === 1) yield;
       if (nShelter >= 14) break;
       const pts = e.pts;
       let acc = 0;
@@ -3097,14 +3279,16 @@ export function buildWorld(scene, renderer, map, nav, opts = {}) {
       }
     }
     if (!shelterBatch.empty) {
-      const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.6, metalness: 0.25, side: THREE.DoubleSide });
+      const mat = GD('mat.shelter', () => new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.6, metalness: 0.25, side: THREE.DoubleSide }));
       const m = new THREE.Mesh(shelterBatch.build(), mat);
+      m.name = 'shelter';
       m.castShadow = true;
       m.renderOrder = 1;
       group.add(m);
     }
     if (busAdBatch.pos.length) {
       const m = new THREE.Mesh(busAdBatch.build(), busAdMat);
+      m.name = 'busAd';
       m.renderOrder = 5;
       group.add(m);
     }
@@ -3137,7 +3321,9 @@ export function buildWorld(scene, renderer, map, nav, opts = {}) {
     // 도로변 쓰레기통 (주요 도로 인도)
     {
       const list = edges.filter((e) => !e.bridge && MAJOR_CLS[e.cls] && e.len > 50);
+      __y = 0;
       for (const e of list) {
+        if ((__y++ & 3) === 3) yield;
         if (binPos.length >= 70) break;
         const sw = SIDEWALK_W[e.cls] ?? 2.6;
         const off = e.w / 2 + sw - 0.42;
@@ -3167,35 +3353,43 @@ export function buildWorld(scene, renderer, map, nav, opts = {}) {
         paint(new THREE.BoxGeometry(0.07, 0.44, 0.4), 0x2c3038, { x: -0.62, y: 0.22 }),
         paint(new THREE.BoxGeometry(0.07, 0.44, 0.4), 0x2c3038, { x: 0.62, y: 0.22 }),
       ]);
-      const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85 });
-      const mesh = new THREE.InstancedMesh(geo, mat, benchPos.length);
-      benchPos.forEach((p, i) => {
-        dummy.position.set(p[0], 0.025, p[1]);
-        dummy.rotation.set(0, p[2], 0);
-        dummy.scale.set(1, 1, 1);
-        dummy.updateMatrix();
-        mesh.setMatrixAt(i, dummy.matrix);
-      });
-      mesh.instanceMatrix.needsUpdate = true;
-      mesh.castShadow = true;
-      group.add(mesh);
+      const mat = GD('mat.bench', () => new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85 }));
+      dummy.scale.set(1, 1, 1);
+      for (const grp of groupByTile(benchPos, (p) => p[0], (p) => p[1]).values()) {
+        const list = grp.list;
+        const mesh = new THREE.InstancedMesh(geo, mat, list.length);
+        mesh.name = 'benches';
+        for (let i = 0; i < list.length; i++) {
+          dummy.position.set(list[i][0], 0.025, list[i][1]);
+          dummy.rotation.set(0, list[i][2], 0);
+          dummy.updateMatrix();
+          mesh.setMatrixAt(i, dummy.matrix);
+        }
+        mesh.instanceMatrix.needsUpdate = true;
+        mesh.castShadow = true;
+        addTileObjs(grp.tile, mesh);
+      }
     }
     if (binPos.length) {
       const geo = mergeGeos([
         paint(new THREE.CylinderGeometry(0.25, 0.22, 0.78, 9), 0x3c5a48, { y: 0.39 }),
         paint(new THREE.CylinderGeometry(0.27, 0.27, 0.06, 9), 0x26332c, { y: 0.8 }),
       ]);
-      const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.6, metalness: 0.3 });
-      const mesh = new THREE.InstancedMesh(geo, mat, binPos.length);
-      binPos.forEach((p, i) => {
-        dummy.position.set(p[0], p[2] ? CURB_H : 0.025, p[1]);
-        dummy.rotation.set(0, 0, 0);
-        dummy.scale.set(1, 1, 1);
-        dummy.updateMatrix();
-        mesh.setMatrixAt(i, dummy.matrix);
-      });
-      mesh.instanceMatrix.needsUpdate = true;
-      group.add(mesh);
+      const mat = GD('mat.bin', () => new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.6, metalness: 0.3 }));
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(1, 1, 1);
+      for (const grp of groupByTile(binPos, (p) => p[0], (p) => p[1]).values()) {
+        const list = grp.list;
+        const mesh = new THREE.InstancedMesh(geo, mat, list.length);
+        mesh.name = 'bins';
+        for (let i = 0; i < list.length; i++) {
+          dummy.position.set(list[i][0], list[i][2] ? CURB_H : 0.025, list[i][1]);
+          dummy.updateMatrix();
+          mesh.setMatrixAt(i, dummy.matrix);
+        }
+        mesh.instanceMatrix.needsUpdate = true;
+        addTileObjs(grp.tile, mesh);
+      }
     }
     if (rackPos.length) {
       const parts = [];
@@ -3206,17 +3400,21 @@ export function buildWorld(scene, renderer, map, nav, opts = {}) {
         parts.push(paint(new THREE.BoxGeometry(0.055, 0.5, 0.055), 0x9aa1aa, { x, y: 0.26, z: 0.25 }));
       }
       const geo = mergeGeos(parts);
-      const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.45, metalness: 0.65 });
-      const mesh = new THREE.InstancedMesh(geo, mat, rackPos.length);
-      rackPos.forEach((p, i) => {
-        dummy.position.set(p[0], 0.025, p[1]);
-        dummy.rotation.set(0, p[2], 0);
-        dummy.scale.set(1, 1, 1);
-        dummy.updateMatrix();
-        mesh.setMatrixAt(i, dummy.matrix);
-      });
-      mesh.instanceMatrix.needsUpdate = true;
-      group.add(mesh);
+      const mat = GD('mat.rack', () => new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.45, metalness: 0.65 }));
+      dummy.scale.set(1, 1, 1);
+      for (const grp of groupByTile(rackPos, (p) => p[0], (p) => p[1]).values()) {
+        const list = grp.list;
+        const mesh = new THREE.InstancedMesh(geo, mat, list.length);
+        mesh.name = 'racks';
+        for (let i = 0; i < list.length; i++) {
+          dummy.position.set(list[i][0], 0.025, list[i][1]);
+          dummy.rotation.set(0, list[i][2], 0);
+          dummy.updateMatrix();
+          mesh.setMatrixAt(i, dummy.matrix);
+        }
+        mesh.instanceMatrix.needsUpdate = true;
+        addTileObjs(grp.tile, mesh);
+      }
     }
   }
 
@@ -3261,6 +3459,9 @@ export function buildWorld(scene, renderer, map, nav, opts = {}) {
       c.setHex(p.skin);
       head.setColorAt(i, c);
     });
+    torso.name = 'pedTorso';
+    head.name = 'pedHead';
+    legs.name = 'pedLegs';
     if (torso.instanceColor) torso.instanceColor.needsUpdate = true;
     if (head.instanceColor) head.instanceColor.needsUpdate = true;
     group.add(torso, head, legs);
@@ -3279,6 +3480,7 @@ export function buildWorld(scene, renderer, map, nav, opts = {}) {
     out.dz = smp.dz * p.dir;
   }
 
+  yield;
   // ── 비 (LineSegments 셰이더) — 코어 월드 전용 ─────────────────
   let rainMat = null, rain = null;
   if (!IS_CHUNK) {
@@ -3337,6 +3539,7 @@ export function buildWorld(scene, renderer, map, nav, opts = {}) {
     g.setAttribute('aEnd', new THREE.BufferAttribute(end, 1));
     g.setAttribute('aSpd', new THREE.BufferAttribute(spd, 1));
     const lines = new THREE.LineSegments(g, rainMat);
+    lines.name = 'rain';
     lines.frustumCulled = false;
     lines.renderOrder = 4;
     group.add(lines);
@@ -3401,7 +3604,10 @@ export function buildWorld(scene, renderer, map, nav, opts = {}) {
   // ── 건물 충돌 (원 vs 건물 폴리곤) ──────────────────────────────
   const CELL = 28;
   const grid = new Map();
-  colliders.forEach((b, bi) => {
+  __y2 = 0;
+  for (let bi = 0; bi < colliders.length; bi++) {
+    if ((++__y2 & 63) === 0) yield;
+    const b = colliders[bi];
     const gx0 = Math.floor((b.bbox[0] - rect[0]) / CELL), gx1 = Math.floor((b.bbox[1] - rect[0]) / CELL);
     const gz0 = Math.floor((b.bbox[2] - rect[2]) / CELL), gz1 = Math.floor((b.bbox[3] - rect[2]) / CELL);
     for (let gz = gz0; gz <= gz1; gz++) {
@@ -3412,7 +3618,7 @@ export function buildWorld(scene, renderer, map, nav, opts = {}) {
         l.push(bi);
       }
     }
-  });
+  }
   function circlePoly(cx, cz, R, b) {
     let bestD = 1e18, bpx = 0, bpz = 0, bEdge = null;
     const poly = b.poly;
@@ -3468,12 +3674,17 @@ export function buildWorld(scene, renderer, map, nav, opts = {}) {
 
   // ── 프리셋 적용 ────────────────────────────────────────────────
   let cur = PRESETS.rain;
+  let curCutoff = 700; // 안개에 완전히 묻히는 거리 — 이보다 먼 타일은 그리지 않는다
+  let visInit = false, lastVisX = 1e9, lastVisZ = 1e9;
   const sunDirN = new THREE.Vector3(-0.35, 0.8, 0.45).normalize();
   const WATER_COL = { rain: 0x12233f, day: 0x1f5f96, dusk: 0x6a4460, night: 0x0b1728 };
 
   function applyPreset(id) {
     const p = PRESETS[id] || PRESETS.rain;
     cur = p;
+    // FogExp2: 가시도 exp(-(d*density)^2) → 2% 미만이 되는 거리 ≈ 1.98 / density
+    curCutoff = Math.min(2300, Math.max(380, 1.98 / Math.max(0.0004, p.fogDensity))) * 1.02;
+    visInit = false;
     if (!_pmrem) {
       _pmrem = new THREE.PMREMGenerator(renderer);
       _pmrem.compileEquirectangularShader();
@@ -3580,6 +3791,26 @@ export function buildWorld(scene, renderer, map, nav, opts = {}) {
   }
 
   function update(dt, t, camera, focus) {
+    // 안개 너머 타일 숨김 — 카메라가 8m 이상 움직였거나 프리셋이 바뀔 때만 재평가
+    if (tileMap.size) {
+      const cp = camera.position;
+      if (!visInit || Math.abs(cp.x - lastVisX) > 8 || Math.abs(cp.z - lastVisZ) > 8) {
+        visInit = true;
+        lastVisX = cp.x;
+        lastVisZ = cp.z;
+        const c2 = curCutoff * curCutoff;
+        for (const tl of tileMap.values()) {
+          const r = tl.rect;
+          const dx = cp.x < r[0] ? r[0] - cp.x : cp.x > r[1] ? cp.x - r[1] : 0;
+          const dz = cp.z < r[2] ? r[2] - cp.z : cp.z > r[3] ? cp.z - r[3] : 0;
+          const on = dx * dx + dz * dz <= c2;
+          if (on !== tl.on) {
+            tl.on = on;
+            for (const o of tl.objs) o.visible = on;
+          }
+        }
+      }
+    }
     if (skyGroup) {
       skyGroup.position.copy(camera.position);
       skyMat.uniforms.cloudOff.value = t * 0.014;
@@ -3655,6 +3886,22 @@ export function buildWorld(scene, renderer, map, nav, opts = {}) {
     get preset() {
       return cur;
     },
+    get cutoff() {
+      return curCutoff;
+    },
+    get tileStats() {
+      let total = 0, shown = 0;
+      for (const tl of tileMap.values()) { total++; if (tl.on) shown++; }
+      return { total, shown };
+    },
     glowTex,
   };
+}
+
+// 동기 래퍼 — 코어 월드처럼 한 번에 끝내야 하는 곳에서 사용
+export function buildWorld(scene, renderer, map, nav, opts = {}) {
+  const it = buildWorldGen(scene, renderer, map, nav, opts);
+  let r = it.next();
+  while (!r.done) r = it.next();
+  return r.value;
 }

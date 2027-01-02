@@ -53,7 +53,7 @@ async function boot() {
   try {
     renderer = new THREE.WebGLRenderer({
       canvas,
-      antialias: true,
+      antialias: !isCoarse, // 터치 기기(모바일)는 MSAA 부담을 덜기 위해 끔
       alpha: false,
       stencil: false,
       powerPreference: 'high-performance',
@@ -64,7 +64,8 @@ async function boot() {
     showFatal('이 브라우저에서 WebGL을 시작할 수 없습니다. Safari 또는 Chrome 최신 버전으로 열어 주세요.');
     return;
   }
-  const basePR = Math.min(window.devicePixelRatio || 1, 2);
+  // 고해상도 기기(폰 DPR 2~3)에서 픽셀 수가 4~9배로 뛰지 않도록 상한을 낮게 잡는다
+  const basePR = Math.min(window.devicePixelRatio || 1, isCoarse ? 1.0 : 1.25);
   let pixelRatio = basePR;
   renderer.setPixelRatio(pixelRatio);
   renderer.setSize(window.innerWidth, window.innerHeight, false);
@@ -73,6 +74,8 @@ async function boot() {
   renderer.toneMappingExposure = 1.15;
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  // 그림자 맵은 매 프레임 다시 그리지 않고 3프레임마다(≈20Hz)만 갱신한다
+  renderer.shadowMap.autoUpdate = false;
 
   const scene = new THREE.Scene();
   // WebGL 컨텍스트 유실 시 복구를 허용(브라우저가 자동 복원할 수 있게 preventDefault)
@@ -132,7 +135,7 @@ async function boot() {
 
   setLoader('충무공동·혁신도시 주변을 불러오는 중…');
   await nextFrame();
-  await streamer.ensureArea(st0.x, st0.z);
+  await streamer.ensureArea(st0.x, st0.z, 11); // 로딩 화면 동안에는 11ms 예산으로 조금 더 빠르게
 
   setLoader('차량을 배치하는 중…');
   await nextFrame();
@@ -1276,9 +1279,11 @@ async function boot() {
   let fpsAvg = 60;
   let lowFpsTime = 0;
   let quality = 0;
+  let lastMiniAt = -1e9;
 
   function loop(now) {
     requestAnimationFrame(loop);
+    const shadowsOn = !!(streamer.preset && streamer.preset.shadows);
     let dt = (now - last) / 1000;
     last = now;
     if (!(dt > 0)) dt = 0.016;
@@ -1294,7 +1299,7 @@ async function boot() {
       traffic.update(dt, ambientT, null);
       updateFlythrough(ambientT);
       streamer.flushDispose();
-      streamer.pump();
+      streamer.pump(6);
       streamer.update(dt, ambientT, camera, null);
       audio.updateEngine(0, 0, false);
     } else {
@@ -1304,15 +1309,23 @@ async function boot() {
       game.tick(dt, input);
       streamer.updatePlayer(s.x, s.z);
       streamer.flushDispose();
-      streamer.pump();
+      streamer.pump(5); // 프레임당 5ms 예산으로 청크를 점진 건설 (히치 제거)
       streamer.update(dt, ambientT, camera, s);
       updateCamera(dt, ambientT);
       const v = player.vehicle;
       audio.updateEngine(clamp(s.speed / v.top, 0, 1.2), input.throttle, !game.paused);
-      if (!game.state.mapOpen && frame % 2 === 0) drawPhoneMinimap();
+      // 미니맵(2D canvas): 매 프레임 전체 재드로잉 대신 약 11fps(90ms)로 쓰로틀
+      if (!game.state.mapOpen && now - lastMiniAt > 90) {
+        lastMiniAt = now;
+        drawPhoneMinimap();
+      }
     }
 
-    if (!game.state.mapOpen) renderer.render(scene, camera);
+    if (!game.state.mapOpen) {
+      // 그림자 맵은 3프레임마다만 갱신 (그림자가 켜진 프리셋에서만)
+      if (frame % 3 === 0 && shadowsOn) renderer.shadowMap.needsUpdate = true;
+      renderer.render(scene, camera);
+    }
 
     // (품질 자동 강하는 캔버스 재할당이 일부 환경에서 WebGL 컨텍스트 유실을 유발해 사용하지 않는다)
     fpsAvg = fpsAvg * 0.95 + (1 / Math.max(dt, 0.001)) * 0.05;
