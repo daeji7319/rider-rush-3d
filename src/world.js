@@ -35,6 +35,23 @@ import {
   addCorniceRing,
 } from './buildings.js';
 
+// ── 전역 공유 에셋(텍스처·재질) — 청크가 늘고 줄어도 GPU 메모리를 중복 생성하지 않는다 ──
+const _SHARED_ASSETS = new Map();
+let _pmrem = null;
+const _ENV_CACHE = {};
+function sharedAsset(key, make) {
+  let v = _SHARED_ASSETS.get(key);
+  if (v === undefined) {
+    v = make();
+    if (v && v.isMaterial) v.userData.__shared = true;
+    _SHARED_ASSETS.set(key, v);
+  }
+  return v;
+}
+export function isSharedMaterial(m) {
+  return !!(m && m.userData && m.userData.__shared);
+}
+
 // ── 범용 지오메트리 배치(비인덱스 삼각형) ─────────────────────────
 class GeoBatch {
   constructor() {
@@ -359,26 +376,41 @@ function shapeGeoFromPoly(poly, y, uvScale = 14) {
   return g;
 }
 
-export function buildWorld(scene, renderer, map, nav) {
+export function buildWorld(scene, renderer, map, nav, opts = {}) {
+  const IS_CHUNK = opts.mode === 'chunk';
+  const bag = opts.assets || null;
+  const GD = (key, make) => sharedAsset(key, make);
+  const GA = (key, make) => {
+    if (!bag) return sharedAsset(key, make);
+    let v = bag.get(key);
+    if (v === undefined) {
+      v = make();
+      bag.set(key, v);
+    }
+    return v;
+  };
   const group = new THREE.Group();
-  group.name = 'city';
+  group.name = IS_CHUNK ? 'chunk:' + (opts.chunkKey || '') : 'city';
   scene.add(group);
   const rnd = mulberry32(20261227);
   const dummy = new THREE.Object3D();
   const edges = nav.edges;
+  const ghostEdge = (i) => (i >= 0 ? edges[i] : (nav.ghostEdges ? nav.ghostEdges[-i - 1] : null));
   const rect = map.meta.rect; // [xMin, xMax, zMin, zMax]
-  const isBaseRegion = !map.meta.id || map.meta.id === 'hub'; // 충무공동·혁신도시 전용 랜드마크/진양고 좌표 규칙은 기본 권역에서만
+  const isBaseRegion = !map.meta.id || map.meta.id === 'hub' || map.meta.id === 'hubchunk'; // 충무공동·혁신도시 전용 랜드마크/진양고 좌표 규칙은 기본 권역에서만
+  let skyGroup = null, skyMat = null, stars = null, discMat = null, disc = null, hemi = null, sun = null, hillMat = null, groundMat = null;
 
-  const glowTex = makeGlowTex();
-  const streakTex = makeStreakTex();
-  const ringTex = makeRingTex();
-  const pinTex = makePinTex();
+  const glowTex = GD('tex.glow', () => makeGlowTex());
+  const streakTex = GD('tex.streak', () => makeStreakTex());
+  const ringTex = GD('tex.ring', () => makeRingTex());
+  const pinTex = GD('tex.pin', () => makePinTex());
 
+  if (!IS_CHUNK) {
   // ── 하늘 그룹 (그라데이션 + 구름 + 태양 광채) ─────────────────────
-  const skyGroup = new THREE.Group();
+  skyGroup = new THREE.Group();
   scene.add(skyGroup);
-  const cloudTex = makeCloudTex();
-  const skyMat = new THREE.ShaderMaterial({
+  const cloudTex = GD('tex.cloud', () => makeCloudTex());
+  skyMat = new THREE.ShaderMaterial({
     uniforms: {
       top: { value: new THREE.Color(0x03060f) },
       mid: { value: new THREE.Color(0x0c1530) },
@@ -441,7 +473,7 @@ export function buildWorld(scene, renderer, map, nav) {
   skyGroup.add(sky);
 
   // 별
-  const stars = (() => {
+  stars = (() => {
     const n = 320;
     const arr = new Float32Array(n * 3);
     const r = mulberry32(555);
@@ -472,7 +504,7 @@ export function buildWorld(scene, renderer, map, nav) {
   })();
 
   // 해/달 디스크
-  const discMat = new THREE.SpriteMaterial({
+  discMat = new THREE.SpriteMaterial({
     map: glowTex,
     color: 0xa9bcff,
     transparent: true,
@@ -481,14 +513,14 @@ export function buildWorld(scene, renderer, map, nav) {
     fog: false,
     blending: THREE.AdditiveBlending,
   });
-  const disc = new THREE.Sprite(discMat);
+  disc = new THREE.Sprite(discMat);
   disc.scale.set(90, 90, 1);
   skyGroup.add(disc);
 
   // ── 조명 ────────────────────────────────────────────────────────
-  const hemi = new THREE.HemisphereLight(0x51679f, 0x14151f, 0.68);
+  hemi = new THREE.HemisphereLight(0x51679f, 0x14151f, 0.68);
   scene.add(hemi);
-  const sun = new THREE.DirectionalLight(0xa7b8ff, 0.42);
+  sun = new THREE.DirectionalLight(0xa7b8ff, 0.42);
   sun.castShadow = false;
   sun.shadow.mapSize.set(1024, 1024);
   sun.shadow.camera.left = -70;
@@ -505,7 +537,7 @@ export function buildWorld(scene, renderer, map, nav) {
   scene.fog = new THREE.FogExp2(0x0b1224, 0.0039);
 
   // ── 원경 산등성이 (진주 분지) — 지도 외곽을 감싸는 둥근 사각 고리 ──
-  const hillMat = new THREE.MeshBasicMaterial({ vertexColors: true, fog: true, side: THREE.DoubleSide, toneMapped: false });
+  hillMat = new THREE.MeshBasicMaterial({ vertexColors: true, fog: true, side: THREE.DoubleSide, toneMapped: false });
   {
     const hb = new GeoBatch();
     const cx = (rect[0] + rect[1]) / 2, cz = (rect[2] + rect[3]) / 2;
@@ -548,9 +580,9 @@ export function buildWorld(scene, renderer, map, nav) {
   }
 
   // ── 지면 (도시 대지 — 공터·콘크리트·흙) ──────────────────────────
-  const lotTex = makeLotTex();
+  const lotTex = GD('tex.lot', () => makeLotTex());
   lotTex.repeat.set(240 * (Math.max(rect[1] - rect[0], rect[3] - rect[2]) + 1200) / 3000, 240 * (Math.max(rect[1] - rect[0], rect[3] - rect[2]) + 1200) / 3000);
-  const groundMat = new THREE.MeshStandardMaterial({
+  groundMat = new THREE.MeshStandardMaterial({
     map: lotTex,
     color: 0x4c5364,
     roughness: 0.95,
@@ -562,6 +594,7 @@ export function buildWorld(scene, renderer, map, nav) {
   ground.position.set((rect[0] + rect[1]) / 2, 0, (rect[2] + rect[3]) / 2);
   ground.receiveShadow = true;
   group.add(ground);
+  } // ── !IS_CHUNK 환경(하늘·조명·산등성이·지면) 끝 ──
 
   // ── 녹지 (공원·녹지대) ──────────────────────────────────────────
   let greenMat = null;
@@ -587,7 +620,7 @@ export function buildWorld(scene, renderer, map, nav) {
       }
     });
     if (!batch.empty) {
-      greenMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, metalness: 0.0, side: THREE.DoubleSide, envMapIntensity: 0.4 });
+      greenMat = GD('mat.green', () => new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, metalness: 0.0, side: THREE.DoubleSide, envMapIntensity: 0.4 }));
       const mesh = new THREE.Mesh(batch.build(), greenMat);
       mesh.receiveShadow = true;
       mesh.renderOrder = 0;
@@ -596,16 +629,16 @@ export function buildWorld(scene, renderer, map, nav) {
   }
 
   // ── 물 (영천강·연못·갈전천) ─────────────────────────────────────
-  const waterTex = makeWaterTex();
+  const waterTex = GD('tex.water', () => makeWaterTex());
   waterTex.repeat.set(1, 1);
-  const waterMat = new THREE.MeshStandardMaterial({
+  const waterMat = GD('mat.water', () => new THREE.MeshStandardMaterial({
     map: waterTex,
     color: 0x12233f,
     roughness: 0.08,
     metalness: 0.55,
     envMapIntensity: 1.8,
     side: THREE.DoubleSide,
-  });
+  }));
   {
     const geos = [];
     map.water.forEach((w, i) => {
@@ -628,8 +661,8 @@ export function buildWorld(scene, renderer, map, nav) {
   }
 
   // ── 도로 노면 (실제 OSM 도로 폴리라인 → 리본) ───────────────────
-  const asphalt = makeAsphaltTextures();
-  const roadMat = new THREE.MeshStandardMaterial({
+  const asphalt = GD('tex.asphalt', () => makeAsphaltTextures());
+  const roadMat = GD('mat.road', () => new THREE.MeshStandardMaterial({
     map: asphalt.map,
     roughnessMap: asphalt.rough,
     color: 0x262d3e,
@@ -641,7 +674,7 @@ export function buildWorld(scene, renderer, map, nav) {
     polygonOffset: true,
     polygonOffsetFactor: -2,
     polygonOffsetUnits: -2,
-  });
+  }));
   {
     const batch = new GeoBatch();
     const clsTone = { secondary: 1.0, secondary_link: 0.98, tertiary: 0.95, tertiary_link: 0.95, unclassified: 0.9, residential: 0.88, living_street: 0.85 };
@@ -666,7 +699,7 @@ export function buildWorld(scene, renderer, map, nav) {
       addRailRibbon(rb, e.pts, -(e.w / 2 + 0.25), 0.05, 1.05, c);
     }
     if (!rb.empty) {
-      const railMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.6, metalness: 0.3, side: THREE.DoubleSide });
+      const railMat = GD('mat.rail', () => new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.6, metalness: 0.3, side: THREE.DoubleSide }));
       const railMesh = new THREE.Mesh(rb.build(), railMat);
       railMesh.renderOrder = 2;
       group.add(railMesh);
@@ -674,9 +707,9 @@ export function buildWorld(scene, renderer, map, nav) {
   }
 
   // ── 인도 + 연석 (도로 양쪽 보도블록 띠 + 커브 턱) ────────────────
-  const sidewalkTex = makeSidewalkTex();
-  const sidewalkMat = new THREE.MeshStandardMaterial({ map: sidewalkTex, color: 0xb7b5ae, roughness: 0.9, metalness: 0.02, vertexColors: true });
-  const curbMat = new THREE.MeshStandardMaterial({ color: 0xb7b5ae, roughness: 0.82, metalness: 0.02, vertexColors: true, side: THREE.DoubleSide });
+  const sidewalkTex = GD('tex.sidewalk', () => makeSidewalkTex());
+  const sidewalkMat = GD('mat.sidewalk', () => new THREE.MeshStandardMaterial({ map: sidewalkTex, color: 0xb7b5ae, roughness: 0.9, metalness: 0.02, vertexColors: true }));
+  const curbMat = GD('mat.curb', () => new THREE.MeshStandardMaterial({ color: 0xb7b5ae, roughness: 0.82, metalness: 0.02, vertexColors: true, side: THREE.DoubleSide }));
   {
     const swBatch = new GeoBatch();
     const cbBatch = new GeoBatch();
@@ -702,7 +735,8 @@ export function buildWorld(scene, renderer, map, nav) {
       let trim = 0;
       for (const a of list) {
         if (a.e === e.i) continue;
-        const e2 = edges[a.e];
+        const e2 = ghostEdge(a.e);
+        if (!e2) continue;
         const ddx = a.dir === 1 ? e2.pts[1][0] - e2.pts[0][0] : e2.pts[e2.pts.length - 2][0] - e2.pts[e2.pts.length - 1][0];
         const ddz = a.dir === 1 ? e2.pts[1][1] - e2.pts[0][1] : e2.pts[e2.pts.length - 2][1] - e2.pts[e2.pts.length - 1][1];
         const dl2 = Math.hypot(ddx, ddz) || 1;
@@ -768,7 +802,7 @@ export function buildWorld(scene, renderer, map, nav) {
   const whiteBatch = new QuadBatch();
   const yellowBatch = new QuadBatch();
   const detailBatch = new QuadBatch();
-  const roadMarkAtlas = makeRoadMarkAtlas();
+  const roadMarkAtlas = GD('tex.roadMarkAtlas', () => makeRoadMarkAtlas());
   const LINE_Y = 0.068; // 차선 페인트
   const DETAIL_Y = 0.077; // 화살표·속도 숫자 (차선 위에 읽히도록)
   const MAN_Y = 0.058; // 맨홀 뚜껑 (차선 아래)
@@ -798,7 +832,8 @@ export function buildWorld(scene, renderer, map, nav) {
     let trim = 0;
     for (const a of list) {
       if (a.e === e.i) continue;
-      const e2 = edges[a.e];
+      const e2 = ghostEdge(a.e);
+      if (!e2) continue;
       const p2 = e2.pts;
       let ex, ez;
       if (a.dir === 1) {
@@ -852,6 +887,7 @@ export function buildWorld(scene, renderer, map, nav) {
   for (const sig of nav.signals) {
     const seenDir = [];
     for (const a of nav.adj[sig.n]) {
+      if (a.e < 0) continue; // 이 청크가 그리지 않는 이웃 청크 도로
       const e = edges[a.e];
       const spec = specOf(e);
       const ow = isOneWay(e);
@@ -950,9 +986,9 @@ export function buildWorld(scene, renderer, map, nav) {
     polygonOffsetUnits: -2,
     fog: true,
   };
-  const markWhiteMat = new THREE.MeshBasicMaterial({ ...markOpts, color: 0x9aa6c2 });
-  const markYellowMat = new THREE.MeshBasicMaterial({ ...markOpts, color: 0xb98a1c });
-  const roadDetailMat = new THREE.MeshBasicMaterial({ ...markOpts, map: roadMarkAtlas.tex, transparent: true, depthWrite: false, color: 0xf2f4f8, toneMapped: false });
+  const markWhiteMat = GD('mat.markWhite', () => new THREE.MeshBasicMaterial({ ...markOpts, color: 0x9aa6c2 }));
+  const markYellowMat = GD('mat.markYellow', () => new THREE.MeshBasicMaterial({ ...markOpts, color: 0xb98a1c }));
+  const roadDetailMat = GD('mat.roadDetail', () => new THREE.MeshBasicMaterial({ ...markOpts, map: roadMarkAtlas.tex, transparent: true, depthWrite: false, color: 0xf2f4f8, toneMapped: false }));
   if (whiteBatch.count) {
     const m = new THREE.Mesh(whiteBatch.build(), markWhiteMat);
     m.renderOrder = 3;
@@ -1010,38 +1046,41 @@ export function buildWorld(scene, renderer, map, nav) {
   }
 
   // ── 아틀라스 ────────────────────────────────────────────────────
-  const storeAtlas = makeStorefrontAtlas();
-  const facadeStyles = makeFacadeStyles();
-  const groundAtlas = makeGroundAtlas();
-  const landmarkAtlas = makeLandmarkAtlas();
-  const busAdAtlas = makeBusAdAtlas();
-  const grateTex = makeGrateTex();
-  const aptNumberNames = [
+  const storeAtlas = GD('tex.storeAtlas', () => makeStorefrontAtlas());
+  const facadeStyles = GD('tex.facadeStyles', () => makeFacadeStyles());
+  const groundAtlas = GD('tex.groundAtlas', () => makeGroundAtlas());
+  const landmarkAtlas = GD('tex.landmarkAtlas', () => makeLandmarkAtlas());
+  const busAdAtlas = GD('tex.busAdAtlas', () => makeBusAdAtlas());
+  const grateTex = GD('tex.grate', () => makeGrateTex());
+  const aptNumberNames = opts.dongNumbers ? opts.dongNumbers.slice() : [
     ...new Set(
       map.buildings
         .filter((b) => b.kind === 'apartments' && /^\d+$/.test(b.name || ''))
         .map((b) => b.name)
     ),
   ].slice(0, 220);
-  const dongAtlas = makeDongAtlas(aptNumberNames);
+  const dongAtlas = GA('dongAtlas', () => makeDongAtlas(aptNumberNames));
   const dongCell = new Map();
-  aptNumberNames.forEach((nm, i) => dongCell.set(nm, dongAtlas.cells[i]));
+  aptNumberNames.forEach((nm, i) => { if (dongAtlas.cells[i]) dongCell.set(nm, dongAtlas.cells[i]); });
 
   // 간판 아틀라스: OSM에서 검증된 실제 상호·건물명(map.signs) + 픽업 상점 + 랜드마크만.
   // 지어낸 상호(헤어살롱·PC방 같은 공용 간판 텍스트)는 일절 넣지 않는다.
   const signEntries = Array.isArray(map.signs) ? map.signs : [];
-  const signNames = [];
+  const signNames = opts.signNames ? opts.signNames.slice() : [];
   const signNameIdx = new Map();
   const regSignName = (nm) => {
     if (!nm || signNameIdx.has(nm)) return;
     signNameIdx.set(nm, signNames.length);
     signNames.push(nm);
   };
-  map.shops.forEach((s) => regSignName(s.name));
-  signEntries.forEach((s) => regSignName(s.name));
+  signNames.forEach((nm, i) => signNameIdx.set(nm, i));
+  if (!opts.signNames) {
+    map.shops.forEach((s) => regSignName(s.name));
+    signEntries.forEach((s) => regSignName(s.name));
+  }
   regSignName('진양고등학교');
   regSignName('롯데몰 진주점');
-  const poiAtlas = makePoiSignAtlas(signNames);
+  const poiAtlas = GA('poiAtlas', () => makePoiSignAtlas(signNames));
   const signCellByName = (nm) => poiAtlas.cells[signNameIdx.get(nm)];
   const shopCell = new Map();
   map.shops.forEach((s) => {
@@ -1051,9 +1090,9 @@ export function buildWorld(scene, renderer, map, nav) {
   const lmJinyangCell = signCellByName('진양고등학교');
   const lmLotteCell = signCellByName('롯데몰 진주점');
 
-  const roofMat = new THREE.MeshStandardMaterial({ color: 0x2b2f38, roughness: 0.92, metalness: 0.05, vertexColors: true, side: THREE.DoubleSide });
-  const roofDetailMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.82, metalness: 0.08, side: THREE.DoubleSide, envMapIntensity: 0.7 });
-  const groundFacadeMat = new THREE.MeshStandardMaterial({
+  const roofMat = GD('mat.roof', () => new THREE.MeshStandardMaterial({ color: 0x2b2f38, roughness: 0.92, metalness: 0.05, vertexColors: true, side: THREE.DoubleSide }));
+  const roofDetailMat = GD('mat.roofDetail', () => new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.82, metalness: 0.08, side: THREE.DoubleSide, envMapIntensity: 0.7 }));
+  const groundFacadeMat = GD('mat.groundFacade', () => new THREE.MeshStandardMaterial({
     map: groundAtlas.tex,
     emissiveMap: groundAtlas.emis,
     emissive: 0xffffff,
@@ -1063,8 +1102,8 @@ export function buildWorld(scene, renderer, map, nav) {
     metalness: 0.06,
     envMapIntensity: 0.95,
     side: THREE.DoubleSide,
-  });
-  const landmarkMat = new THREE.MeshStandardMaterial({
+  }));
+  const landmarkMat = GD('mat.landmark', () => new THREE.MeshStandardMaterial({
     map: landmarkAtlas.tex,
     emissiveMap: landmarkAtlas.emis,
     emissive: 0xffffff,
@@ -1074,9 +1113,9 @@ export function buildWorld(scene, renderer, map, nav) {
     metalness: 0.22,
     envMapIntensity: 1.3,
     side: THREE.DoubleSide,
-  });
-  const dongMat = new THREE.MeshBasicMaterial({ map: dongAtlas.tex, vertexColors: true, transparent: true, alphaTest: 0.08, fog: true });
-  const lotteSignMat = new THREE.MeshBasicMaterial({ map: makeLotteSignTex(), vertexColors: true, fog: true });
+  }));
+  const dongMat = GA('dongMat', () => new THREE.MeshBasicMaterial({ map: dongAtlas.tex, vertexColors: true, transparent: true, alphaTest: 0.08, fog: true }));
+  const lotteSignMat = GD('mat.lotteSign', () => new THREE.MeshBasicMaterial({ map: makeLotteSignTex(), vertexColors: true, fog: true }));
   const facadeMats = [];
   const wallBatches = facadeStyles.map(() => new GeoBatch());
   const roofBatch = new GeoBatch();
@@ -1718,7 +1757,7 @@ export function buildWorld(scene, renderer, map, nav) {
       }
       if (blocked) break;
       addFlatRect(lotBatch, px, pz, tx, tz, ux, uz, 3.4, 2.15, yWalk, s < 4 ? new THREE.Color(0x9c9990) : new THREE.Color(0xb7b3a8));
-      if (s % 4 === 0 && lotTrees.length < 260) {
+      if (s % 4 === 0 && lotTrees.length < (IS_CHUNK ? 120 : 260)) {
         for (const sd of [-1, 1]) {
           const treeX = px + tx * sd * 2.7, treeZ = pz + tz * sd * 2.7;
           if (roadClear(treeX, treeZ) > 1.5 && !colliders.some((c) => treeX > c.bbox[0] - 0.5 && treeX < c.bbox[1] + 0.5 && treeZ > c.bbox[2] - 0.5 && treeZ < c.bbox[3] + 0.5 && pointInPoly(treeX, treeZ, c.poly))) {
@@ -1793,7 +1832,7 @@ export function buildWorld(scene, renderer, map, nav) {
     if (b.empty) return;
     const st = facadeStyles[i];
     const glassy = !!st.glassy;
-    const mat = new THREE.MeshStandardMaterial({
+    const mat = GD('mat.facade' + i, () => new THREE.MeshStandardMaterial({
       map: st.map,
       emissiveMap: st.emis,
       emissive: 0xffffff,
@@ -1803,7 +1842,7 @@ export function buildWorld(scene, renderer, map, nav) {
       metalness: glassy ? 0.42 : 0.05,
       envMapIntensity: glassy ? 1.4 : 0.65,
       side: THREE.DoubleSide,
-    });
+    }));
     facadeMats.push(mat);
     finishMesh(b, mat, true);
   });
@@ -2233,30 +2272,30 @@ export function buildWorld(scene, renderer, map, nav) {
   });
   let shopBodyMat = null, shopAwningMat = null, shopPoolMat = null, shopPoolMesh = null;
   if (!shopBodyBatch.empty) {
-    shopBodyMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.78, metalness: 0.04, side: THREE.DoubleSide, envMapIntensity: 0.85 });
+    shopBodyMat = GD('mat.shopBody', () => new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.78, metalness: 0.04, side: THREE.DoubleSide, envMapIntensity: 0.85 }));
     const m = new THREE.Mesh(shopBodyBatch.build(), shopBodyMat);
     m.castShadow = true;
     m.renderOrder = 1;
     group.add(m);
   }
   if (!shopAwningBatch.empty) {
-    shopAwningMat = new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide, fog: true });
+    shopAwningMat = GD('mat.shopAwning', () => new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide, fog: true }));
     const m = new THREE.Mesh(shopAwningBatch.build(), shopAwningMat);
     m.renderOrder = 5;
     group.add(m);
   }
   if (shopPoolBatch.count) {
-    shopPoolMat = new THREE.MeshBasicMaterial({ map: glowTex, vertexColors: true, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false, fog: false });
+    shopPoolMat = GD('mat.shopPool', () => new THREE.MeshBasicMaterial({ map: glowTex, vertexColors: true, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false, fog: false }));
     shopPoolMesh = new THREE.Mesh(shopPoolBatch.build(false), shopPoolMat);
     shopPoolMesh.renderOrder = 4;
     shopPoolMesh.visible = false;
     group.add(shopPoolMesh);
   }
 
-  const signMat = new THREE.MeshBasicMaterial({ map: poiAtlas.tex, vertexColors: true, fog: true });
-  const storeMat = new THREE.MeshBasicMaterial({ map: storeAtlas.tex, vertexColors: true, fog: true });
-  const bladeMat = new THREE.MeshBasicMaterial({ map: poiAtlas.tex, vertexColors: true, side: THREE.DoubleSide, fog: true });
-  const busAdMat = new THREE.MeshBasicMaterial({ map: busAdAtlas.tex, vertexColors: true, fog: true });
+  const signMat = GA('signMat', () => new THREE.MeshBasicMaterial({ map: poiAtlas.tex, vertexColors: true, fog: true }));
+  const storeMat = GD('mat.store', () => new THREE.MeshBasicMaterial({ map: storeAtlas.tex, vertexColors: true, fog: true }));
+  const bladeMat = GA('bladeMat', () => new THREE.MeshBasicMaterial({ map: poiAtlas.tex, vertexColors: true, side: THREE.DoubleSide, fog: true }));
+  const busAdMat = GD('mat.busAd', () => new THREE.MeshBasicMaterial({ map: busAdAtlas.tex, vertexColors: true, fog: true }));
   if (signBatch.pos.length) {
     const m = new THREE.Mesh(signBatch.build(), signMat);
     m.renderOrder = 5;
@@ -2409,7 +2448,7 @@ export function buildWorld(scene, renderer, map, nav) {
       for (const sd of [-1, 1]) {
         const txx = cx + tx * sd * (w / 2 - 1.6) + nx * (lotRnd() - 0.5) * (d * 0.3);
         const tzz = cz + tz * sd * (w / 2 - 1.6) + nz * (lotRnd() - 0.5) * (d * 0.3);
-        if (spotFree(txx, tzz, 0.3) && lotTrees.length < 470) {
+        if (spotFree(txx, tzz, 0.3) && lotTrees.length < (IS_CHUNK ? 150 : 470)) {
           lotTrees.push({ x: txx, z: tzz, s: 0.78 + lotRnd() * 0.25, c: TREE_COLS[Math.floor(lotRnd() * TREE_COLS.length)], r: lotRnd() * 6.28, street: false });
         }
       }
@@ -2450,7 +2489,7 @@ export function buildWorld(scene, renderer, map, nav) {
       fenceEdge(c0[0], c0[1], c3[0], c3[1]);
       fenceEdge(c1[0], c1[1], c2[0], c2[1]);
       addFlatRect(lotBatch, cx, cz, tx, tz, nx, nz, 0.9, d - 0.4, y0 + 0.012, C(0x9b978c));
-      if (lotTrees.length < 470) {
+      if (lotTrees.length < (IS_CHUNK ? 150 : 470)) {
         const txx = cx + tx * (w / 2 - 1.1), tzz = cz + tz * (w / 2 - 1.1);
         lotTrees.push({ x: txx, z: tzz, s: 0.8 + lotRnd() * 0.2, c: TREE_COLS[Math.floor(lotRnd() * TREE_COLS.length)], r: lotRnd() * 6.28, street: false });
       }
@@ -2584,7 +2623,7 @@ export function buildWorld(scene, renderer, map, nav) {
             const gcol = [0x55754c, 0x5e7e52, 0x4c6c46][Math.floor(lotRnd() * 3)];
             addFlatRect(lotBatch, cx, cz, dx, dz, nx, nz, 3.0, 2.3, 0.024, C(gcol));
             addPrism(plantBatch, cx - nx * 0.55, cz - nz * 0.55, dx, dz, nx, nz, 2.2, 0.7, 0.03, 0.4 + lotRnd() * 0.12, C(0x466b45), C(0x577c52), C(0x3d5f3e));
-            if (lotRnd() < 0.72) {
+            if (lotRnd() < 0.72 && lotTrees.length < (IS_CHUNK ? 170 : 470)) {
               lotTrees.push({ x: cx + nx * 0.35, z: cz + nz * 0.35, s: 0.8 + lotRnd() * 0.26, c: TREE_COLS[Math.floor(lotRnd() * TREE_COLS.length)], r: lotRnd() * 6.28, street: false });
             }
             nBuf++;
@@ -2597,14 +2636,14 @@ export function buildWorld(scene, renderer, map, nav) {
     }
 
     if (!lotBatch.empty) {
-      const lotMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.93, metalness: 0.02, envMapIntensity: 0.5, side: THREE.DoubleSide });
+      const lotMat = GD('mat.lot', () => new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.93, metalness: 0.02, envMapIntensity: 0.5, side: THREE.DoubleSide }));
       const m = new THREE.Mesh(lotBatch.build(), lotMat);
       m.receiveShadow = true;
       m.renderOrder = 1;
       group.add(m);
     }
     if (!plantBatch.empty) {
-      plantMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.93, metalness: 0, envMapIntensity: 0.4, side: THREE.DoubleSide });
+      plantMat = GD('mat.plant', () => new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.93, metalness: 0, envMapIntensity: 0.4, side: THREE.DoubleSide }));
       const m = new THREE.Mesh(plantBatch.build(), plantMat);
       m.castShadow = true;
       m.renderOrder = 1;
@@ -2654,7 +2693,7 @@ export function buildWorld(scene, renderer, map, nav) {
           );
           next += step;
           sideSign = -sideSign;
-          if (streetLights.length >= 250) break outer;
+          if (streetLights.length >= (IS_CHUNK ? 110 : 250)) break outer;
         }
         acc += L;
       }
@@ -2667,8 +2706,8 @@ export function buildWorld(scene, renderer, map, nav) {
     const poleGeo = new THREE.CylinderGeometry(0.09, 0.14, 8.2, 6);
     const headGeo = new THREE.BoxGeometry(0.36, 0.14, 0.85);
     const armGeo = new THREE.BoxGeometry(0.1, 0.1, 2.5);
-    const poleMat = new THREE.MeshStandardMaterial({ color: 0x3a3f4a, roughness: 0.6, metalness: 0.5 });
-    lampHeadMat = new THREE.MeshBasicMaterial({ color: 0xffe6c0, toneMapped: false });
+    const poleMat = GD('mat.pole', () => new THREE.MeshStandardMaterial({ color: 0x3a3f4a, roughness: 0.6, metalness: 0.5 }));
+    lampHeadMat = GD('mat.lampHead', () => new THREE.MeshBasicMaterial({ color: 0xffe6c0, toneMapped: false }));
     const poles = new THREE.InstancedMesh(poleGeo, poleMat, n);
     const arms = new THREE.InstancedMesh(armGeo, poleMat, n);
     const heads = new THREE.InstancedMesh(headGeo, lampHeadMat, n);
@@ -2703,7 +2742,7 @@ export function buildWorld(scene, renderer, map, nav) {
     const pg = new THREE.BufferGeometry();
     pg.setAttribute('position', new THREE.BufferAttribute(pa, 3));
     pg.setAttribute('color', new THREE.BufferAttribute(glowArr, 3));
-    lampGlowMat = new THREE.PointsMaterial({
+    lampGlowMat = GD('mat.lampGlow', () => new THREE.PointsMaterial({
       map: glowTex,
       size: 3.1,
       sizeAttenuation: true,
@@ -2713,7 +2752,7 @@ export function buildWorld(scene, renderer, map, nav) {
       blending: THREE.AdditiveBlending,
       toneMapped: false,
       fog: false,
-    });
+    }));
     const pts = new THREE.Points(pg, lampGlowMat);
     pts.frustumCulled = false;
     pts.renderOrder = 3;
@@ -2721,7 +2760,7 @@ export function buildWorld(scene, renderer, map, nav) {
   }
 
   // ── 젖은 노면 반사 + 빛 웅덩이 ─────────────────────────────────
-  const streakMat = new THREE.MeshBasicMaterial({
+  const streakMat = GD('mat.streak', () => new THREE.MeshBasicMaterial({
     map: streakTex,
     vertexColors: true,
     transparent: true,
@@ -2731,13 +2770,13 @@ export function buildWorld(scene, renderer, map, nav) {
     side: THREE.DoubleSide,
     toneMapped: false,
     fog: false,
-  });
+  }));
   const streakMesh = new THREE.Mesh(streakBatch.build(false), streakMat);
   streakMesh.renderOrder = 3;
   streakMesh.frustumCulled = false;
   group.add(streakMesh);
 
-  const poolMat = new THREE.MeshBasicMaterial({
+  const poolMat = GD('mat.pool', () => new THREE.MeshBasicMaterial({
     map: glowTex,
     vertexColors: true,
     transparent: true,
@@ -2746,7 +2785,7 @@ export function buildWorld(scene, renderer, map, nav) {
     depthWrite: false,
     toneMapped: false,
     fog: false,
-  });
+  }));
   const poolMesh = new THREE.Mesh(poolBatch.build(false), poolMat);
   poolMesh.renderOrder = 3;
   poolMesh.frustumCulled = false;
@@ -2768,7 +2807,7 @@ export function buildWorld(scene, renderer, map, nav) {
         if (p[1] > maxZ) maxZ = p[1];
       }
       const count = Math.min(26, Math.floor(area / 190));
-      for (let k = 0; k < count && trees.length < 300; k++) {
+      for (let k = 0; k < count && trees.length < (IS_CHUNK ? 150 : 300); k++) {
         for (let tryN = 0; tryN < 8; tryN++) {
           const x = minX + rnd() * (maxX - minX);
           const z = minZ + rnd() * (maxZ - minZ);
@@ -2787,7 +2826,7 @@ export function buildWorld(scene, renderer, map, nav) {
       const tmp = major[i]; major[i] = major[j]; major[j] = tmp;
     }
     for (const e of major) {
-      if (trees.length >= 470) break;
+      if (trees.length >= (IS_CHUNK ? 230 : 470)) break;
       const sw = SIDEWALK_W[e.cls] ?? 2.0;
       const treeOff = e.w / 2 + Math.max(0.95, Math.min(1.65, sw - 0.45));
       const pts = e.pts;
@@ -2815,15 +2854,15 @@ export function buildWorld(scene, renderer, map, nav) {
   let foliageMat = null;
   if (trees.length) {
     const trunkGeo = new THREE.CylinderGeometry(0.12, 0.19, 3.6, 7);
-    const trunkMat = new THREE.MeshStandardMaterial({ color: 0x4a3a2a, roughness: 0.92 });
-    foliageMat = new THREE.MeshStandardMaterial({
+    const trunkMat = GD('mat.trunk', () => new THREE.MeshStandardMaterial({ color: 0x4a3a2a, roughness: 0.92 }));
+    foliageMat = GD('mat.foliage', () => new THREE.MeshStandardMaterial({
       color: 0xffffff,
       roughness: 0.94,
       metalness: 0,
       flatShading: false,
       emissive: 0x5a3c10,
       emissiveIntensity: 0.3,
-    });
+    }));
     const foliageGeo = new THREE.IcosahedronGeometry(1, 1);
     const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, trees.length);
     const BLOBS = 3;
@@ -2865,7 +2904,7 @@ export function buildWorld(scene, renderer, map, nav) {
   }
   let grateMesh = null;
   if (grateBatch.count) {
-    const grateMat = new THREE.MeshBasicMaterial({ map: grateTex, vertexColors: true, transparent: true, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+    const grateMat = GD('mat.grate', () => new THREE.MeshBasicMaterial({ map: grateTex, vertexColors: true, transparent: true, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }));
     grateMesh = new THREE.Mesh(grateBatch.build(false), grateMat);
     grateMesh.renderOrder = 3;
     group.add(grateMesh);
@@ -2877,6 +2916,7 @@ export function buildWorld(scene, renderer, map, nav) {
     const pts = [];
     for (const sig of nav.signals) {
       for (const a of nav.adj[sig.n]) {
+        if (a.e < 0) continue;
         const e = edges[a.e];
         const out = nav.edgePolyBetween(e, a.dir === 1 ? 0 : e.len, a.dir === 1 ? Math.min(6, e.len) : Math.max(0, e.len - 6));
         let dx = out[out.length - 1][0] - out[0][0], dz = out[out.length - 1][1] - out[0][1];
@@ -3188,7 +3228,7 @@ export function buildWorld(scene, renderer, map, nav) {
     const clothes = [0x1b1f2b, 0x2c3446, 0x8a6a4a, 0xa83232, 0xd8d4cc, 0x3c5a3a, 0xd96a9a, 0x222222, 0x4a6fa8, 0xb08a5a];
     const skins = [0xf0c8a0, 0xe2b48c, 0xd8a47a, 0xf5d2b0];
     const list = [];
-    for (let i = 0; i < PED_N; i++) {
+    for (let i = 0; i < PED_N && pedEdges.length; i++) {
       const e = pedEdges[Math.floor(r() * pedEdges.length)];
       list.push({
         e: e.i,
@@ -3201,18 +3241,18 @@ export function buildWorld(scene, renderer, map, nav) {
         sc: 0.88 + r() * 0.2,
       });
     }
-    const torsoMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9 });
-    const headMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.8 });
-    const legMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9 });
-    const torso = new THREE.InstancedMesh(new THREE.CapsuleGeometry(0.19, 0.5, 3, 7), torsoMat, PED_N);
-    const head = new THREE.InstancedMesh(new THREE.SphereGeometry(0.125, 8, 6), headMat, PED_N);
+    const torsoMat = GD('mat.torso', () => new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9 }));
+    const headMat = GD('mat.head', () => new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.8 }));
+    const legMat = GD('mat.leg', () => new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9 }));
+    const torso = new THREE.InstancedMesh(new THREE.CapsuleGeometry(0.19, 0.5, 3, 7), torsoMat, Math.max(1, list.length));
+    const head = new THREE.InstancedMesh(new THREE.SphereGeometry(0.125, 8, 6), headMat, Math.max(1, list.length));
     const legs = new THREE.InstancedMesh(
       mergeGeos([
         paint(new THREE.CylinderGeometry(1, 1, 1, 6), 0x1c1f28, { x: -0.085, y: 0.37, sx: 0.075, sy: 0.72, sz: 0.075 }),
         paint(new THREE.CylinderGeometry(1, 1, 1, 6), 0x1c1f28, { x: 0.085, y: 0.37, sx: 0.075, sy: 0.72, sz: 0.075 }),
       ]),
       legMat,
-      PED_N
+      Math.max(1, list.length)
     );
     const c = new THREE.Color();
     list.forEach((p, i) => {
@@ -3221,8 +3261,8 @@ export function buildWorld(scene, renderer, map, nav) {
       c.setHex(p.skin);
       head.setColorAt(i, c);
     });
-    torso.instanceColor.needsUpdate = true;
-    head.instanceColor.needsUpdate = true;
+    if (torso.instanceColor) torso.instanceColor.needsUpdate = true;
+    if (head.instanceColor) head.instanceColor.needsUpdate = true;
     group.add(torso, head, legs);
     return { list, torso, head, legs };
   })();
@@ -3239,8 +3279,10 @@ export function buildWorld(scene, renderer, map, nav) {
     out.dz = smp.dz * p.dir;
   }
 
-  // ── 비 (LineSegments 셰이더) ──────────────────────────────────
-  const rainMat = new THREE.ShaderMaterial({
+  // ── 비 (LineSegments 셰이더) — 코어 월드 전용 ─────────────────
+  let rainMat = null, rain = null;
+  if (!IS_CHUNK) {
+  rainMat = new THREE.ShaderMaterial({
     uniforms: {
       uTime: { value: 0 },
       uCam: { value: new THREE.Vector3() },
@@ -3270,7 +3312,7 @@ export function buildWorld(scene, renderer, map, nav) {
     blending: THREE.AdditiveBlending,
     fog: false,
   });
-  const rain = (() => {
+  rain = (() => {
     const N = 900;
     const pos = new Float32Array(N * 2 * 3);
     const end = new Float32Array(N * 2);
@@ -3300,6 +3342,7 @@ export function buildWorld(scene, renderer, map, nav) {
     group.add(lines);
     return lines;
   })();
+  } // !IS_CHUNK 비 끝
 
   // ── 목적지 마커: 은은한 바닥 펄스 링 + 간판 위에 떠 있는 핀 ──────
   function makeBeacon(color) {
@@ -3424,8 +3467,6 @@ export function buildWorld(scene, renderer, map, nav) {
   }
 
   // ── 프리셋 적용 ────────────────────────────────────────────────
-  let pmrem = null;
-  const envCache = {};
   let cur = PRESETS.rain;
   const sunDirN = new THREE.Vector3(-0.35, 0.8, 0.45).normalize();
   const WATER_COL = { rain: 0x12233f, day: 0x1f5f96, dusk: 0x6a4460, night: 0x0b1728 };
@@ -3433,21 +3474,22 @@ export function buildWorld(scene, renderer, map, nav) {
   function applyPreset(id) {
     const p = PRESETS[id] || PRESETS.rain;
     cur = p;
-    if (!pmrem) {
-      pmrem = new THREE.PMREMGenerator(renderer);
-      pmrem.compileEquirectangularShader();
+    if (!_pmrem) {
+      _pmrem = new THREE.PMREMGenerator(renderer);
+      _pmrem.compileEquirectangularShader();
     }
-    if (!envCache[p.id]) {
+    if (!_ENV_CACHE[p.id]) {
       const eq = makeEnvEquirect(p);
-      envCache[p.id] = pmrem.fromEquirectangular(eq).texture;
+      _ENV_CACHE[p.id] = _pmrem.fromEquirectangular(eq).texture;
       eq.dispose();
     }
-    scene.environment = envCache[p.id];
+    scene.environment = _ENV_CACHE[p.id];
     if ('environmentIntensity' in scene) scene.environmentIntensity = p.envInt;
     scene.fog.color.setHex(p.fog);
     scene.fog.density = p.fogDensity;
     renderer.toneMappingExposure = p.exposure;
 
+    if (skyMat) {
     skyMat.uniforms.top.value.setHex(p.skyTop);
     skyMat.uniforms.mid.value.setHex(p.skyMid);
     skyMat.uniforms.bot.value.setHex(p.skyBot);
@@ -3474,11 +3516,12 @@ export function buildWorld(scene, renderer, map, nav) {
     sun.color.setHex(p.sunColor);
     sun.intensity = p.sunInt;
     sun.castShadow = p.shadows;
+    } // core sky/light
 
-    groundMat.color.setHex(p.groundColor ?? p.sidewalkColor);
+    if (groundMat) groundMat.color.setHex(p.groundColor ?? p.sidewalkColor);
     sidewalkMat.color.setHex(p.sidewalkColor);
     curbMat.color.setHex(p.sidewalkColor);
-    hillMat.color.setHex(p.hillColor ?? p.fog);
+    if (hillMat) hillMat.color.setHex(p.hillColor ?? p.fog);
     roadMat.color.setHex(p.roadColor);
     roadMat.roughness = clamp(p.roadRough / 0.72, 0.02, 1);
     roadMat.metalness = p.roadMetal;
@@ -3517,8 +3560,10 @@ export function buildWorld(scene, renderer, map, nav) {
       shopPoolMat.opacity = p.shopPool ?? 0;
       shopPoolMesh.visible = shopPoolMat.opacity > 0.01;
     }
-    rain.visible = p.rain > 0.01;
-    rainMat.uniforms.uOpacity.value = 0.42 * p.rain;
+    if (rain) {
+      rain.visible = p.rain > 0.01;
+      rainMat.uniforms.uOpacity.value = 0.42 * p.rain;
+    }
     if (lmExtra) lmExtra.applyPreset(p);
     return p;
   }
@@ -3535,16 +3580,18 @@ export function buildWorld(scene, renderer, map, nav) {
   }
 
   function update(dt, t, camera, focus) {
-    skyGroup.position.copy(camera.position);
-    skyMat.uniforms.cloudOff.value = t * 0.014;
-    rainMat.uniforms.uTime.value = t;
-    rainMat.uniforms.uCam.value.copy(camera.position);
-    waterTex.offset.x = (t * 0.012) % 1;
-    waterTex.offset.y = (t * 0.004) % 1;
-    const f = focus || camera.position;
-    sun.target.position.set(f.x, 0, f.z);
-    sun.position.set(f.x + sunDirN.x * 130, sunDirN.y * 130, f.z + sunDirN.z * 130);
-    sun.target.updateMatrixWorld();
+    if (skyGroup) {
+      skyGroup.position.copy(camera.position);
+      skyMat.uniforms.cloudOff.value = t * 0.014;
+      rainMat.uniforms.uTime.value = t;
+      rainMat.uniforms.uCam.value.copy(camera.position);
+      waterTex.offset.x = (t * 0.012) % 1;
+      waterTex.offset.y = (t * 0.004) % 1;
+      const f = focus || camera.position;
+      sun.target.position.set(f.x, 0, f.z);
+      sun.position.set(f.x + sunDirN.x * 130, sunDirN.y * 130, f.z + sunDirN.z * 130);
+      sun.target.updateMatrixWorld();
+    }
     // 보행자
     const { list, torso, head, legs } = peds;
     for (let i = 0; i < list.length; i++) {

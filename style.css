@@ -1853,28 +1853,28 @@ body.fp .map-credit {
   .bm-regions {
     padding: 0 10px 6px;
     gap: 5px;
-    flex-wrap: nowrap;
+    flex-wrap: wrap;
     align-items: center;
   }
   .bm-region-chips {
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    -webkit-overflow-scrolling: touch;
-    scrollbar-width: none;
+    flex-wrap: wrap;
+    overflow: visible;
     padding-bottom: 2px;
-    flex: 1 1 auto;
+    flex: 1 1 100%;
     min-width: 0;
+    gap: 2px 4px;
   }
   .bm-region-chips::-webkit-scrollbar {
     display: none;
   }
   .bm-rgroup {
-    flex-wrap: nowrap;
-    flex: none;
+    flex-wrap: wrap;
+    flex: 1 1 100%;
+    width: 100%;
   }
   .bm-rchip {
-    font-size: 10.5px;
-    padding: 6px 8px;
+    font-size: 10px;
+    padding: 5px 7px;
     flex: none;
   }
   .bm-region-ov {
@@ -1882,7 +1882,7 @@ body.fp .map-credit {
     padding: 6px 9px;
   }
   .bm-rgroup-name {
-    font-size: 10px;
+    font-size: 9.5px;
   }
 }
 

@@ -163,6 +163,17 @@ function makeFrame(cx, cz, ang) {
   };
 }
 
+const _LM_SHARED = new Map();
+function lmShared(key, make) {
+  let v = _LM_SHARED.get(key);
+  if (v === undefined) {
+    v = make();
+    if (v && v.isMaterial) v.userData.__shared = true;
+    _LM_SHARED.set(key, v);
+  }
+  return v;
+}
+
 export function buildLandmarkExtras(ctx) {
   const { group, built, roadClear, roofCylinder, lotTrees } = ctx;
   const signBatch = ctx.signBatch;
@@ -172,7 +183,8 @@ export function buildLandmarkExtras(ctx) {
   const rnd = mulberry32(31415);
   const probes = []; // 도로 이격 검증용 좌표(건물 밖으로 돌출한 캐노피·기둥·표지·스탠드 등)
   // 진양고 운동장·진주종합경기장은 기본 권역(hub)의 실측 절대 좌표 전용 → 다른 권역에서는 만들지 않는다
-  const isBaseRegion = !ctx.map || !ctx.map.meta || !ctx.map.meta.id || ctx.map.meta.id === 'hub';
+  const isBaseRegion = !ctx.map || !ctx.map.meta || !ctx.map.meta.id || ctx.map.meta.id === 'hub' || ctx.map.meta.id === 'hubchunk';
+  const scopeOk = ctx.extraScope || (() => true); // 청크 모드: 절대좌표 전용 확장은 그 좌표를 소유한 청크에서만 생성
   const TREE_COLS = [0xffc21f, 0xf2a81a, 0xe8b422, 0xa8c43a, 0xf08a1c, 0xffd23a, 0x7da33c];
   const addTree = (x, z, r = 1.5) => {
     if (lotTrees.length >= 465) return;
@@ -181,39 +193,39 @@ export function buildLandmarkExtras(ctx) {
   };
 
   // ── 아틀라스·재질 ──────────────────────────────────────────────
-  const facadeAtlas = makeLmFacadeAtlas();
-  const brandAtlas = makeBrandAtlas();
-  const pitchTex = makePitchTex();
-  const turfTex = makeTurfTex();
-  const plazaTex = makePlazaTex();
-  const seatTex = makeSeatTex();
-  const parkTex = makeParkingTex();
+  const facadeAtlas = lmShared('tex.facadeAtlas', () => makeLmFacadeAtlas());
+  const brandAtlas = lmShared('tex.brandAtlas', () => makeBrandAtlas());
+  const pitchTex = lmShared('tex.pitch', () => makePitchTex());
+  const turfTex = lmShared('tex.turf', () => makeTurfTex());
+  const plazaTex = lmShared('tex.plaza', () => makePlazaTex());
+  const seatTex = lmShared('tex.seat', () => makeSeatTex());
+  const parkTex = lmShared('tex.park', () => makeParkingTex());
 
-  const facadeMat = new THREE.MeshStandardMaterial({
+  const facadeMat = lmShared('mat.facade', () => new THREE.MeshStandardMaterial({
     map: facadeAtlas.tex, emissiveMap: facadeAtlas.emis, emissive: 0xffffff, emissiveIntensity: 1,
     vertexColors: true, roughness: 0.36, metalness: 0.22, envMapIntensity: 1.25, side: THREE.DoubleSide,
-  });
-  const brandMat = new THREE.MeshBasicMaterial({
+  }));
+  const brandMat = lmShared('mat.brand', () => new THREE.MeshBasicMaterial({
     map: brandAtlas.tex, transparent: true, alphaTest: 0.06, vertexColors: true, fog: true, side: THREE.FrontSide,
-  });
-  const roofMat = new THREE.MeshStandardMaterial({
+  }));
+  const roofMat = lmShared('mat.roof', () => new THREE.MeshStandardMaterial({
     vertexColors: true, roughness: 0.5, metalness: 0.1, envMapIntensity: 0.95, side: THREE.DoubleSide,
-  });
-  const pitchMat = new THREE.MeshStandardMaterial({
+  }));
+  const pitchMat = lmShared('mat.pitch', () => new THREE.MeshStandardMaterial({
     map: pitchTex, vertexColors: true, roughness: 0.92, metalness: 0.0, envMapIntensity: 0.35, side: THREE.DoubleSide,
-  });
-  const turfMat = new THREE.MeshStandardMaterial({
+  }));
+  const turfMat = lmShared('mat.turf', () => new THREE.MeshStandardMaterial({
     map: turfTex, vertexColors: true, roughness: 0.92, metalness: 0.0, envMapIntensity: 0.35, side: THREE.DoubleSide,
-  });
-  const plazaMat = new THREE.MeshStandardMaterial({
+  }));
+  const plazaMat = lmShared('mat.plaza', () => new THREE.MeshStandardMaterial({
     map: plazaTex, vertexColors: true, roughness: 0.88, metalness: 0.02, envMapIntensity: 0.5, side: THREE.DoubleSide,
-  });
-  const seatMat = new THREE.MeshStandardMaterial({
+  }));
+  const seatMat = lmShared('mat.seat', () => new THREE.MeshStandardMaterial({
     map: seatTex, vertexColors: true, roughness: 0.86, metalness: 0.02, envMapIntensity: 0.45, side: THREE.DoubleSide,
-  });
-  const parkMat = new THREE.MeshStandardMaterial({
+  }));
+  const parkMat = lmShared('mat.park', () => new THREE.MeshStandardMaterial({
     map: parkTex, vertexColors: true, roughness: 0.86, metalness: 0.03, envMapIntensity: 0.5, side: THREE.DoubleSide,
-  });
+  }));
 
   const facadeBatch = new Batch();
   const brandBatch = new Batch();
@@ -727,7 +739,7 @@ export function buildLandmarkExtras(ctx) {
     poiSign('진양고등학교', mx + ed.nx * 0.22, 9.6, mz + ed.nz * 0.22, ed.nx, ed.nz, 5.5, 1.1);
   }
   // 학교 운동장: 인조잔디 구장 + 붉은 트랙 띠 + 스탠드 + 조명탑 (OSM 캠퍼스 남쪽 68×45m, 도로 이격 12.9m 확인)
-  if (isBaseRegion) {
+  if (isBaseRegion && scopeOk(580, 293)) {
     const FX0 = 547, FX1 = 613, FZ0 = 272, FZ1 = 315;
     const T = 2.4; // 트랙 띠 폭
     const y = 0.055;
@@ -814,8 +826,8 @@ export function buildLandmarkExtras(ctx) {
   //   OSM 실측 위치: 중심 (-925.5, -545), OSM stadium 폴리곤 반경 약 123m
   //   모든 신규 요소는 반경 118m 이내 → 도로 이격 ≥ 10.5m (검증 스크립트 별도)
   // ════════════════════════════════════════════════════════════════
-  //  (진주종합경기장은 기본 권역(hub)의 실측 좌표 전용 → 다른 권역에서는 만들지 않는다)
-  if (isBaseRegion) {
+  //  (진주종합경기장은 기본 권역(hub)의 실측 좌표 전용 → 좌표를 소유한 청크에서만 만든다)
+  if (isBaseRegion && scopeOk(-925.5, -545)) {
     const SCX = -925.5, SCZ = -545.0;
     const F = makeFrame(SCX, SCZ, -0.0462); // 필드 장축(남북)이 동쪽으로 약 2.65° 기울어진 OSM 실측 방향
     const R_PLAZA = 130.0, R_PLAZAZ = 118.0;

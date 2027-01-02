@@ -1,12 +1,12 @@
 import THREE from './three.js';
 import { clamp, damp } from './util.js';
-import { buildWorld } from './world.js';
 import { createTraffic } from './traffic.js';
 import { createPlayer } from './player.js';
 import { createGame } from './game.js';
 import { createNav, fmtDist } from './nav.js';
 import { GameAudio } from './audio.js';
 import { PRESET_ORDER } from './config.js';
+import { createStreamer, chunkKeyAt, CHUNK } from './stream.js';
 
 const $ = (id) => document.getElementById(id);
 const nextFrame = () => new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
@@ -19,6 +19,27 @@ function showFatal(msg) {
 }
 
 window.__showFatal = showFatal;
+
+function ptsOf(flat) {
+  const out = [];
+  for (let i = 0; i < flat.length; i += 2) out.push([flat[i], flat[i + 1]]);
+  return out;
+}
+function ptsObj(flat) {
+  const out = [];
+  for (let i = 0; i < flat.length; i += 2) out.push({ x: flat[i], z: flat[i + 1] });
+  return out;
+}
+function bboxOf(pts) {
+  let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+  for (const p of pts) {
+    if (p[0] < x0) x0 = p[0];
+    if (p[0] > x1) x1 = p[0];
+    if (p[1] < z0) z0 = p[1];
+    if (p[1] > z1) z1 = p[1];
+  }
+  return [x0, x1, z0, z1];
+}
 
 async function boot() {
   const loaderMsg = $('loaderMsg');
@@ -54,84 +75,72 @@ async function boot() {
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
   const scene = new THREE.Scene();
-  const camera = new THREE.PerspectiveCamera(62, window.innerWidth / Math.max(1, window.innerHeight), 0.1, 2800);
+  // WebGL 컨텍스트 유실 시 복구를 허용(브라우저가 자동 복원할 수 있게 preventDefault)
+  canvas.addEventListener('webglcontextlost', (e) => {
+    e.preventDefault();
+    try { if (typeof toast === 'function') toast('그래픽을 복구하는 중…', '', 2500); } catch (_) {}
+  });
+  canvas.addEventListener('webglcontextrestored', () => {
+    try { renderer.resetState && renderer.resetState(); } catch (_) {}
+  });
+  const camera = new THREE.PerspectiveCamera(62, window.innerWidth / Math.max(1, window.innerHeight), 0.3, 6200);
   camera.position.set(3.6, 4.2, 150);
 
-  setLoader('진주 실제 지도를 불러오는 중…');
+  // ── 전역 지도 개요 + 전역 도로 그래프(진주↔하동 단일 좌표계) ──────────
+  setLoader('진주·하동 실제 지도를 불러오는 중…');
   await nextFrame();
-  // ── 권역(region) 선택: ?r=<id> (기본 hub = 충무공동·혁신도시) ─────────
-  //  · 진주 전역 + 하동군을 권역별 JSON(src/data/regions/<id>.json)으로 나눠 두고,
-  //    지금 고른 권역 파일 하나만 내려받아 3D 씬에 올린다 (모바일 메모리·로딩 보호).
-  const qs = new URLSearchParams(location.search);
-  let regionId = String(qs.get('r') || 'hub').trim() || 'hub';
-  let regionIndex = null;
+  let ov = null, navRaw = null;
   try {
-    const ri = await fetch('./src/data/regions/index.json');
-    if (ri.ok) regionIndex = await ri.json();
-  } catch (err) { /* 개요를 못 읽어도 권역 본문으로 진행 */ }
-  const regionList = regionIndex && Array.isArray(regionIndex.regions) ? regionIndex.regions : [];
-  if (regionList.length && !regionList.some((r) => r.id === regionId)) regionId = 'hub';
-  let mapData = null;
-  let loadedRegionId = regionId;
-  {
-    const info = regionList.find((r) => r.id === regionId);
-    setLoader((info ? info.name + ' 권역' : '진주') + ' 실제 지도를 불러오는 중…');
-    await nextFrame();
-    try {
-      let res = await fetch('./src/data/regions/' + encodeURIComponent(regionId) + '.json');
-      if (!res.ok && regionId !== 'hub') {
-        loadedRegionId = 'hub';
-        res = await fetch('./src/data/regions/hub.json');
-      }
-      if (!res.ok) throw new Error('HTTP ' + res.status);
-      mapData = await res.json();
-    } catch (err) {
-      showFatal('지도 데이터를 불러오지 못했습니다: ' + (err && err.message ? err.message : err));
-      return;
-    }
+    const [ro, rn] = await Promise.all([fetch('./src/data/world-overview.json'), fetch('./src/data/world-nav.json')]);
+    if (!ro.ok) throw new Error('overview HTTP ' + ro.status);
+    if (!rn.ok) throw new Error('nav HTTP ' + rn.status);
+    ov = await ro.json();
+    navRaw = await rn.json();
+  } catch (err) {
+    showFatal('지도 데이터를 불러오지 못했습니다: ' + (err && err.message ? err.message : err));
+    return;
   }
-  const regionInfo = regionList.find((r) => r.id === loadedRegionId) || {
-    id: loadedRegionId, group: mapData.meta.group || 'jinju', name: mapData.meta.name || '진주', sub: mapData.meta.sub || '',
-  };
-  // 탭 제목·지도 출처·시작 화면에 현재 권역 표시
-  {
-    const creditTxt = regionInfo.name + ' 실제 지도 · © OpenStreetMap contributors';
-    document.title = '라이더 러쉬 — ' + regionInfo.name + ' 3D 배달';
-    const mc = $('mapCredit');
-    if (mc) mc.textContent = creditTxt;
-    document.querySelectorAll('.map-credit-inline').forEach((e) => { e.textContent = creditTxt; });
-    const bmt = document.querySelector('#bigmap .modal-title');
-    if (bmt) bmt.textContent = regionInfo.name + ' 지도';
-    const sr = $('startRegion');
-    if (sr) sr.textContent = regionInfo.name;
-    const ss = document.querySelector('.start-sub');
-    if (ss) ss.textContent = regionInfo.sub || '비 오는 진주, 오늘도 안전 배달';
-  }
-  // 큰 권역에서도 원경 산등성이까지 보이도록 카메라 원거리 평면을 권역 크기에 맞춘다
-  {
-    const rr = mapData.meta.rect;
-    const needFar = Math.hypot(rr[1] - rr[0], rr[3] - rr[2]) / 2 + 2600;
-    if (needFar > camera.far) {
-      camera.far = needFar;
-      camera.updateProjectionMatrix();
-    }
-  }
-  const nav = createNav(mapData);
-  const st0 = mapData.meta.start;
-  camera.position.set(st0.x - Math.sin(st0.heading) * 5, 4.2, st0.z - Math.cos(st0.heading) * 5);
+  // 압축 배열 → 객체
+  const navNodes = [];
+  for (let i = 0; i < navRaw.nodes.length; i += 2) navNodes.push({ x: navRaw.nodes[i], z: navRaw.nodes[i + 1] });
+  const navEdges = navRaw.edges.map((a) => ({
+    a: a[0], b: a[1], len: a[2], name: a[3], cls: a[4], oneway: a[5], bridge: a[6], w: a[7], pts: ptsOf(a[8]),
+  }));
+  const navSignals = navRaw.signals.map((a) => ({ n: a[0], ax: [a[1], a[2]], r: a[3], off: a[4], osm: a[5] }));
+  const ovWaterPolys = ov.water.map((a) => ({ kind: a[0], name: a[1], poly: ptsOf(a[2]) }));
+  const nav = createNav({ nodes: navNodes, edges: navEdges, signals: navSignals, water: ovWaterPolys });
+  window.__navInput = { nodes: navNodes.length, edges: navEdges.length, signals: navSignals.length };
 
+  // 문서·출처 표기
+  {
+    document.title = '라이더 러쉬 — 진주·하동 연속 지도 3D 배달';
+    const mc = $('mapCredit');
+    if (mc) mc.textContent = '진주·하동 실제 지도 · © OpenStreetMap contributors';
+    document.querySelectorAll('.map-credit-inline').forEach((e) => { e.textContent = '진주·하동 실제 지도 · © OpenStreetMap contributors'; });
+    const bmt = document.querySelector('#bigmap .modal-title');
+    if (bmt) bmt.textContent = '진주·하동 지도';
+    const sr = $('startRegion');
+    if (sr) sr.textContent = '진주 ↔ 하동 연속 지도';
+  }
+
+  // ── 연속 월드 스트리머(코어 환경 월드 + 3km 공간 청크 스트리밍) ─────────
   setLoader('진주 도시를 건설하는 중…');
   await nextFrame();
+  const streamer = createStreamer({ scene, renderer, nav, ov });
+  const st0 = ov.start;
+  camera.position.set(st0.x - Math.sin(st0.heading) * 5, 4.2, st0.z - Math.cos(st0.heading) * 5);
 
-  const world = buildWorld(scene, renderer, mapData, nav);
+  setLoader('충무공동·혁신도시 주변을 불러오는 중…');
+  await nextFrame();
+  await streamer.ensureArea(st0.x, st0.z);
+
   setLoader('차량을 배치하는 중…');
   await nextFrame();
-
-  const traffic = createTraffic(scene, world, nav);
+  const traffic = createTraffic(scene, streamer, nav);
   const phoneCanvas = $('phoneCanvas');
-  const player = createPlayer(scene, world, traffic, traffic.mats, phoneCanvas, nav);
+  const player = createPlayer(scene, streamer, traffic, traffic.mats, phoneCanvas, nav);
   const audio = new GameAudio();
-  const game = createGame({ player, traffic, world, audio, nav });
+  const game = createGame({ player, traffic, world: streamer, audio, nav });
 
   // ── 입력 ───────────────────────────────────────────────────────
   const input = { steer: 0, throttle: 0, brake: 0 };
@@ -164,26 +173,10 @@ async function boot() {
     el.addEventListener('lostpointercapture', up);
     el.addEventListener('contextmenu', (e) => e.preventDefault());
   }
-  bindHold(
-    'steerL',
-    () => (touch.left = true),
-    () => (touch.left = false)
-  );
-  bindHold(
-    'steerR',
-    () => (touch.right = true),
-    () => (touch.right = false)
-  );
-  bindHold(
-    'btnGas',
-    () => (touch.gas = true),
-    () => (touch.gas = false)
-  );
-  bindHold(
-    'btnBrake',
-    () => (touch.brake = true),
-    () => (touch.brake = false)
-  );
+  bindHold('steerL', () => (touch.left = true), () => (touch.left = false));
+  bindHold('steerR', () => (touch.right = true), () => (touch.right = false));
+  bindHold('btnGas', () => (touch.gas = true), () => (touch.gas = false));
+  bindHold('btnBrake', () => (touch.brake = true), () => (touch.brake = false));
 
   window.addEventListener('keydown', (e) => {
     if (e.repeat) return;
@@ -197,7 +190,7 @@ async function boot() {
     if (c === 'KeyC') toggleCamera();
     else if (c === 'KeyH') horn();
     else if (c === 'KeyE') game.acceptOffer();
-    else if (c === 'KeyM') openBigMap(); // 지도 확대 (음소거는 B키/상단 버튼)
+    else if (c === 'KeyM') openBigMap();
     else if (c === 'KeyB') game.toggleMute();
     else if (c === 'KeyG') {
       if (game.phase === 'title') return;
@@ -295,7 +288,9 @@ async function boot() {
     if (player.phoneTex) player.phoneTex.needsUpdate = true;
   }
 
-  // ── 확대 지도 (전체 진주 도로망 · 랜드마크 · 핀 지정) ──────────
+  // ══════════════════════════════════════════════════════════════
+  //  확대 지도 (진주↔하동 전역 — 하나로 이어진 연속 지도)
+  // ══════════════════════════════════════════════════════════════
   const bmModal = $('bigmap');
   const bmStage = $('bigmapStage');
   const bmCanvas = $('bigmapCanvas');
@@ -304,383 +299,158 @@ async function boot() {
   const bmClear = $('bmClearPin');
   const bmNavPin = $('bmNavPin');
   const bmTeleport = $('bmTeleport');
-  const BM_BASE = 1800;
-  // 확대 지도 경계는 권역 데이터의 meta.rect 에서 그대로 가져온다 (권역마다 크기·중심이 다름)
-  const BM_RECT = mapData.meta.rect;
+  // 지도 경계 = 전역 월드 경계(도로·건물 전체를 감싸는 단일 좌표계)
+  const BM_RECT = ov.bounds;
   const BM_X0 = BM_RECT[0], BM_X1 = BM_RECT[1], BM_Z0 = BM_RECT[2], BM_Z1 = BM_RECT[3];
   const BM_W = BM_X1 - BM_X0, BM_H = BM_Z1 - BM_Z0;
   const BM_CX = (BM_X0 + BM_X1) / 2, BM_CZ = (BM_Z0 + BM_Z1) / 2;
-  const BMS = BM_BASE / Math.max(BM_W, BM_H);
-  const bmBase = document.createElement('canvas');
-  bmBase.width = Math.max(2, Math.round(BM_W * BMS));
-  bmBase.height = Math.max(2, Math.round(BM_H * BMS));
-  let bmBaseReady = false;
   let bmOpen = false;
   let bmLastW = 0, bmLastH = 0, bmDpr = 1;
-  const bmView = { scale: 0, cx: 0, cz: 0, minS: 0.05, maxS: 0.7 };
+  const bmView = { scale: 0, cx: 0, cz: 0, minS: 0.01, maxS: 0.7, minFit: 0.01 };
   let bmPin = null;
   const bmPointers = new Map();
   let bmDrag = null;
   let bmPinch = null;
   let bmIgnoreTap = false;
 
-  // 확대 지도 라벨 (실제 랜드마크 좌표 — OSM/구현 기준)
-  const BM_LANDMARKS = [
-    { name: '진주화평교회', x: -911.4, z: 260.6, prio: 1, hot: true },
-    { name: '진주종합경기장', x: -925.5, z: -545.0, prio: 1 },
-    { name: '롯데몰 진주점', x: -544.7, z: -237.2, prio: 1 },
-    { name: 'LH 한국토지주택공사', x: 58, z: -30, prio: 1 },
-    { name: '진양고등학교', x: 652, z: 249, prio: 1 },
-    { name: '한국남동발전', x: -15, z: -265, prio: 2 },
-    { name: '한국산업기술시험원', x: 38, z: 270, prio: 2 },
-    { name: '중소벤처기업진흥공단', x: -681, z: -250, prio: 2 },
-    { name: '충무공동 행정복지센터', x: 402, z: 355, prio: 2 },
-    { name: '복합혁신센터', x: -1044, z: -101, prio: 2 },
-    { name: '국토안전관리원', x: 158, z: -196, prio: 3 },
-    { name: '국방기술품질원', x: -817, z: -250, prio: 3 },
-    { name: '한국승강기안전공단', x: -928, z: 21, prio: 3 },
+  // 개요 도형 준비(평면 배열 → 점 배열 + 바운딩박스)
+  const ovWater = ov.water.map((a) => { const poly = ptsOf(a[2]); return { kind: a[0], name: a[1], poly, b: bboxOf(poly) }; });
+  const ovWw = ov.waterways.map((a) => { const pts = ptsOf(a[3]); return { kind: a[0], name: a[1], w: a[2], pts, b: bboxOf(pts) }; });
+  const ovGreen = ov.green.map((a) => { const poly = ptsOf(a[1]); return { kind: a[0], poly, b: bboxOf(poly) }; });
+  const bmPlaces = ov.places.map((a) => ({ name: a[0], x: a[1], z: a[2], prio: a[3], kind: a[4] }));
+  const bmLabels = ov.labels.map((a) => ({ name: a[0], x: a[1], z: a[2], prio: a[3], kind: a[4] }));
+  const bmLandmarks = ov.landmarks.map((a) => ({ name: a[0], x: a[1], z: a[2], prio: a[3], hot: !!a[4] }));
+
+  // 빠른 지역 점프(지도 이동용 — 페이지 전환 없음)
+  const JUMP_DEFS = [
+    { g: '진주', items: [
+      { n: '혁신도시', x: st0.x, z: st0.z },
+      { n: '원도심', place: '진주시' },
+      { n: '가좌', label: '경상국립대학교 가좌캠퍼스' },
+      { n: '정촌', place: '정촌면' },
+      { n: '금산', place: '금산면' },
+      { n: '명석', place: '명석면' },
+      { n: '문산', place: '문산읍' },
+    ] },
+    { g: '하동', items: [
+      { n: '곤명', place: '곤명면' },
+      { n: '북천', place: '북천면' },
+      { n: '횡천', place: '횡천면' },
+      { n: '진교', place: '진교면' },
+      { n: '하동읍', x: -36244, z: 12415 }, // 하동읍내 중심(상가 밀집지)
+      { n: '악양', place: '악양면' },
+      { n: '화개', place: '화개면' },
+    ] },
   ];
-
-  // 확대 지도 라벨 — hub(기본 권역)은 기존 13개 랜드마크 좌표 그대로, 다른 권역은 해당 권역의 실제 OSM POI/하천 이름
-  const BM_LABELS = mapData.meta.id === 'hub' || !mapData.meta.id
-    ? BM_LANDMARKS
-    : (mapData.meta.mapLabels || []).map((l) => ({ name: l.n, x: l.x, z: l.z, prio: l.prio || 2, hot: false }));
-
-  function escHtml(s) {
-    return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  }
-
-  // ── 권역 전환 · 전체 광역 지도 ────────────────────────────────────
-  //  · 권역 본문(수 MB)은 지금 고른 권역 하나만 내려받고, 전환은 ?r=<id> 로 그 권역만 새로 로드한다.
-  //  · [전체 권역 지도] 는 index.json 의 권역 사각형 + 요약 도로망만으로 그리는 광역 뷰(가볍다).
-  const bmMode = { overview: false };
-  const ov = { ready: false, base: document.createElement('canvas'), x0: 0, x1: 0, z0: 0, z1: 0, hits: [] };
-  const bmOvBtn = $('bmOverview');
-
-  function regionHref(id) {
-    return location.pathname + '?r=' + encodeURIComponent(id);
-  }
-  function switchRegion(id) {
-    if (!id) return;
-    if (id === loadedRegionId) { bmMode.overview = false; bmUpdateUI(); drawBigMap(); return; }
-    // 같은 출처의 권역 파일만 허용
-    if (regionList.length && !regionList.some((r) => r.id === id)) return;
-    setLoader((regionList.find((r) => r.id === id) || {}).name + ' 권역으로 이동 중…');
-    $('loader').classList.remove('hidden');
-    location.href = regionHref(id);
-  }
-
-  function buildRegionBar() {
-    const wrap = $('bmRegionChips');
-    if (!wrap) return;
-    wrap.innerHTML = '';
-    if (!regionList.length) { wrap.style.display = 'none'; if (bmOvBtn) bmOvBtn.style.display = 'none'; return; }
-    const groups = [['jinju', '진주시'], ['hadong', '하동군']];
-    const seen = new Set();
-    const put = (gid, glabel) => {
-      const regs = regionList.filter((r) => (r.group || 'jinju') === gid);
-      if (!regs.length) return;
-      const g = document.createElement('div');
-      g.className = 'bm-rgroup';
-      const t = document.createElement('span');
-      t.className = 'bm-rgroup-name';
-      t.textContent = glabel;
-      g.appendChild(t);
-      for (const r of regs) {
-        seen.add(r.id);
-        const b = document.createElement('button');
-        b.type = 'button';
-        b.className = 'bm-rchip' + (r.id === loadedRegionId ? ' current' : '');
-        b.dataset.region = r.id;
-        b.textContent = r.name;
-        b.title = (r.sub || r.name) + ' · ' + (r.stats ? r.stats.buildings.toLocaleString() + '동' : '');
-        b.addEventListener('click', () => switchRegion(r.id));
-        g.appendChild(b);
+  const jumpPoints = [];
+  for (const grp of JUMP_DEFS) {
+    grp.resolved = [];
+    for (const it of grp.items) {
+      let x = it.x, z = it.z;
+      if (it.place) {
+        const p = bmPlaces.find((q) => q.name === it.place);
+        if (p) { x = p.x; z = p.z; }
+      } else if (it.label) {
+        const l = bmLabels.find((q) => q.name === it.label) || bmPlaces.find((q) => q.name.includes(it.label.slice(0, 2)));
+        if (l) { x = l.x; z = l.z; }
       }
-      wrap.appendChild(g);
-    };
-    for (const [gid, glabel] of groups) put(gid, glabel);
-    const rest = regionList.filter((r) => !seen.has(r.id));
-    if (rest.length) {
-      const g = document.createElement('div');
-      g.className = 'bm-rgroup';
-      for (const r of rest) {
-        const b = document.createElement('button');
-        b.type = 'button';
-        b.className = 'bm-rchip' + (r.id === loadedRegionId ? ' current' : '');
-        b.dataset.region = r.id;
-        b.textContent = r.name;
-        b.addEventListener('click', () => switchRegion(r.id));
-        g.appendChild(b);
-      }
-      wrap.appendChild(g);
+      if (!Number.isFinite(x) || !Number.isFinite(z)) continue;
+      grp.resolved.push({ n: it.n, x, z });
+      jumpPoints.push({ n: it.n, x, z });
     }
   }
 
-  function buildOverviewBase() {
-    if (ov.ready) return;
-    let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
-    for (const r of regionList) {
-      const b = r.rectG;
-      x0 = Math.min(x0, b[0]); x1 = Math.max(x1, b[1]); z0 = Math.min(z0, b[2]); z1 = Math.max(z1, b[3]);
-    }
-    if (!isFinite(x0)) return;
-    const padM = 600;
-    ov.x0 = x0 - padM; ov.x1 = x1 + padM; ov.z0 = z0 - padM; ov.z1 = z1 + padM;
-    const spanX = ov.x1 - ov.x0, spanZ = ov.z1 - ov.z0;
-    const S = 1400 / Math.max(spanX, spanZ); // px per meter (오프스크린 기준)
-    const W = Math.max(2, Math.round(spanX * S)), H = Math.max(2, Math.round(spanZ * S));
-    ov.base.width = W; ov.base.height = H;
-    ov.S = S;
-    const g = ov.base.getContext('2d', { willReadFrequently: true });
-    const X = (gx) => (gx - ov.x0) * S, Z = (gz) => (gz - ov.z0) * S;
-    g.fillStyle = '#08101f';
-    g.fillRect(0, 0, W, H);
-    // 권역 사각형 배경
-    for (const r of regionList) {
-      const b = r.rectG;
-      g.fillStyle = r.id === loadedRegionId ? 'rgba(44, 88, 128, 0.42)' : (r.group === 'hadong' ? 'rgba(36, 62, 78, 0.42)' : 'rgba(34, 54, 92, 0.42)');
-      g.fillRect(X(b[0]), Z(b[2]), (b[1] - b[0]) * S, (b[3] - b[2]) * S);
-    }
-    // 권역별 요약 도로망
-    g.lineJoin = 'round'; g.lineCap = 'round';
-    for (const r of regionList) {
-      const roads = (r.overview && r.overview.roads) || [];
-      for (const pass of [0, 1]) {
-        for (const rd of roads) {
-          const major = rd.c >= 1;
-          if (pass === 0 ? !major : major) continue;
-          const pts = rd.p;
-          if (!pts || pts.length < 2) continue;
-          g.strokeStyle = pass === 0 ? '#7d93bd' : '#3c4f74';
-          g.lineWidth = pass === 0 ? 2.0 : 1.0;
-          g.beginPath();
-          g.moveTo(X(pts[0][0]), Z(pts[0][1]));
-          for (let i = 1; i < pts.length; i++) g.lineTo(X(pts[i][0]), Z(pts[i][1]));
-          g.stroke();
-        }
-      }
-    }
-    // 권역 테두리
-    for (const r of regionList) {
-      const b = r.rectG;
-      g.strokeStyle = r.id === loadedRegionId ? '#ffd166' : 'rgba(140, 170, 215, 0.55)';
-      g.lineWidth = r.id === loadedRegionId ? 3.5 : 1.5;
-      g.strokeRect(X(b[0]) + 1, Z(b[2]) + 1, (b[1] - b[0]) * S - 2, (b[3] - b[2]) * S - 2);
-    }
-    ov.ready = true;
+  // 오프스크린 광역 베이스 지도(멀리서 볼 때 빠른 블릿용) — 4096px 폭
+  const bmBase = document.createElement('canvas');
+  let bmBaseReady = false;
+  let bmBaseS = 0;
+  function roadColor(cls) {
+    if (cls === 'motorway' || cls === 'motorway_link') return '#d7953a';
+    if (cls === 'trunk' || cls === 'trunk_link') return '#e0b055';
+    if (cls === 'primary' || cls === 'primary_link') return '#a9c8f5';
+    if (cls === 'secondary' || cls === 'secondary_link') return '#6d88bb';
+    if (cls === 'tertiary' || cls === 'tertiary_link') return '#5d79ab';
+    return '#4a6090';
   }
-
-  function drawOverview() {
-    const g = bmCanvas.getContext('2d', { willReadFrequently: true });
-    if (!g) return;
-    g.setTransform(bmDpr, 0, 0, bmDpr, 0, 0);
-    g.fillStyle = '#070e1b';
-    g.fillRect(0, 0, bmLastW, bmLastH);
-    ov.hits = [];
-    if (!regionList.length) return;
-    buildOverviewBase();
-    if (!ov.ready) return;
-    const spanX = ov.x1 - ov.x0, spanZ = ov.z1 - ov.z0;
-    const sc = Math.min(bmLastW / spanX, bmLastH / spanZ) * 0.96;
-    const ox = (bmLastW - spanX * sc) / 2, oy = (bmLastH - spanZ * sc) / 2;
-    const sx = (gx) => ox + (gx - ov.x0) * sc, sz = (gz) => oy + (gz - ov.z0) * sc;
-    g.imageSmoothingEnabled = true;
-    g.drawImage(ov.base, 0, 0, ov.base.width, ov.base.height, ox, oy, spanX * sc, spanZ * sc);
-    // 권역 사각형(누를 수 있는 영역) + 현재 권역 테두리
-    for (const r of regionList) {
-      const b = r.rectG;
-      const rx = sx(b[0]), rz = sz(b[2]), rw = (b[1] - b[0]) * sc, rh = (b[3] - b[2]) * sc;
-      ov.hits.push({ id: r.id, x: rx, y: rz, w: rw, h: rh });
-      if (r.id === loadedRegionId) {
-        g.strokeStyle = '#ffd166';
-        g.lineWidth = 2.4;
-        g.strokeRect(rx + 1, rz + 1, rw - 2, rh - 2);
-      }
-    }
-    // 권역 이름 라벨: 겹치지 않는 자리(안쪽 가운데 → 위 → 아래 → 좌 → 우 → 모서리)를 골라 배치
-    const placed = [];
-    const overlaps = (rr) => placed.some((o) => !(rr.x + rr.w + 3 < o.x || rr.x > o.x + o.w + 3 || rr.y + rr.h + 3 < o.y || rr.y > o.y + o.h + 3));
-    const inB = (rr) => rr.x >= 4 && rr.y >= 4 && rr.x + rr.w <= bmLastW - 4 && rr.y + rr.h <= bmLastH - 4;
-    const order = regionList.slice().sort((a, b) => (a.id === loadedRegionId ? -1 : 0) - (b.id === loadedRegionId ? -1 : 0));
-    g.textBaseline = 'middle';
-    for (const r of order) {
-      const b = r.rectG;
-      const rx = sx(b[0]), rz = sz(b[2]), rw = (b[1] - b[0]) * sc, rh = (b[3] - b[2]) * sc;
-      const cx = rx + rw / 2, cz = rz + rh / 2;
-      const cur = r.id === loadedRegionId;
-      const txt = r.name;
-      const narrow = rw < 150;
-      g.font = (narrow ? "800 10.5px " : "800 12px ") + "'Pretendard Variable', Pretendard, 'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', sans-serif";
-      const tw = g.measureText(txt).width;
-      const w = Math.ceil(tw) + 13, h = narrow ? 19 : 22;
-      const cands = [
-        { x: cx - w / 2, y: cz - h / 2 },
-        { x: cx - w / 2, y: rz - h - 3 },
-        { x: cx - w / 2, y: rz + rh + 3 },
-        { x: rx + rw + 4, y: cz - h / 2 },
-        { x: rx - w - 4, y: cz - h / 2 },
-        { x: cx - w / 2, y: rz + rh - h - 3 },
-        { x: cx - w / 2, y: rz + 3 },
-        { x: rx + rw - w - 3, y: cz - h / 2 },
-        { x: rx + 3, y: cz - h / 2 },
-      ];
-      let pick = null;
-      for (const c of cands) {
-        const rr = { x: c.x, y: c.y, w, h };
-        if (inB(rr) && !overlaps(rr)) { pick = rr; break; }
-      }
-      if (!pick && cur) {
-        const c = cands.find((cc) => inB({ x: cc.x, y: cc.y, w, h }));
-        if (c) pick = { x: c.x, y: c.y, w, h };
-      }
-      if (!pick) continue;
-      placed.push(pick);
-      if (pick.x < rx || pick.x + pick.w > rx + rw || pick.y < rz || pick.y + pick.h > rz + rh) {
-        ov.hits.push({ id: r.id, x: pick.x, y: pick.y, w: pick.w, h: pick.h }); // 사각형 밖으로 나간 라벨도 누를 수 있게
-      }
-      bmRoundRect(g, pick.x, pick.y, pick.w, pick.h, 7);
-      g.fillStyle = cur ? 'rgba(54, 38, 8, 0.94)' : 'rgba(7, 13, 26, 0.88)';
-      g.fill();
-      g.lineWidth = 1.2;
-      g.strokeStyle = cur ? 'rgba(255, 209, 102, 0.9)' : 'rgba(150, 180, 225, 0.42)';
-      g.stroke();
-      g.fillStyle = cur ? '#ffe2a0' : '#e6eefc';
-      g.fillText(txt, pick.x + 6.5, pick.y + h / 2 + 0.5);
-    }
-    // 안내 문구 (좌상단)
-    {
-      g.font = "700 11.5px 'Pretendard Variable', Pretendard, 'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', sans-serif";
-      const msg = '권역을 누르면 그 지역으로 이동 · 현재 ' + regionInfo.name;
-      const mw = Math.ceil(g.measureText(msg).width) + 18;
-      bmRoundRect(g, 10, 10, mw, 24, 7);
-      g.fillStyle = 'rgba(7, 13, 26, 0.86)';
-      g.fill();
-      g.fillStyle = 'rgba(220, 233, 252, 0.92)';
-      g.fillText(msg, 19, 22.5);
-    }
-    g.textAlign = 'right';
-    g.fillStyle = 'rgba(170, 190, 218, 0.72)';
-    g.font = "600 9px 'Pretendard Variable', Pretendard, 'Apple SD Gothic Neo', sans-serif";
-    g.fillText('© OpenStreetMap contributors', bmLastW - 10, bmLastH - 8);
-    g.textAlign = 'left';
+  function roadRank(cls) {
+    if (cls === 'motorway' || cls === 'motorway_link') return 5;
+    if (cls === 'trunk' || cls === 'trunk_link') return 4;
+    if (cls === 'primary' || cls === 'primary_link') return 3;
+    if (cls === 'secondary' || cls === 'secondary_link') return 2;
+    if (cls === 'tertiary' || cls === 'tertiary_link') return 1;
+    return 0;
   }
-
-  function overviewHit(sx, sy) {
-    for (const h of ov.hits) {
-      if (sx >= h.x && sx <= h.x + h.w && sy >= h.y && sy <= h.y + h.h) return h.id;
-    }
-    return null;
-  }
+  const vectorThreshold = () => bmBaseS * 1.18;
 
   function buildBigMapBase() {
     if (bmBaseReady) return;
-    // willReadFrequently: CPU 백킹 스토어로 유지해 WebGL 컨텍스트 리셋과 무관하게 지도가 사라지지 않게 한다
+    const W = 4096;
+    const H = Math.max(2, Math.round(W * (BM_H / BM_W)));
+    bmBase.width = W;
+    bmBase.height = H;
+    const s = W / BM_W;
+    bmBaseS = s;
     const g = bmBase.getContext('2d', { willReadFrequently: true });
-    const s = BMS;
     const X = (x) => (x - BM_X0) * s;
     const Z = (z) => (z - BM_Z0) * s;
-    const polyPath = (poly) => {
-      g.beginPath();
-      g.moveTo(X(poly[0][0]), Z(poly[0][1]));
-      for (let i = 1; i < poly.length; i++) g.lineTo(X(poly[i][0]), Z(poly[i][1]));
-      g.closePath();
-    };
-    g.fillStyle = '#091222';
-    g.fillRect(0, 0, bmBase.width, bmBase.height);
+    g.fillStyle = '#08101f';
+    g.fillRect(0, 0, W, H);
     // 녹지
-    for (const gr of mapData.green) {
-      if (!gr.poly || gr.poly.length < 3) continue;
-      g.fillStyle = gr.kind === 'park' ? '#133528' : '#102b22';
-      polyPath(gr.poly);
+    for (const gr of ovGreen) {
+      const p = gr.poly;
+      g.fillStyle = '#102b22';
+      g.beginPath();
+      g.moveTo(X(p[0][0]), Z(p[0][1]));
+      for (let i = 1; i < p.length; i++) g.lineTo(X(p[i][0]), Z(p[i][1]));
+      g.closePath();
       g.fill();
     }
-    // 물길
-    for (const w of mapData.water) {
-      if (!w.poly || w.poly.length < 3) continue;
-      g.fillStyle = w.kind === 'river' ? '#103765' : '#0e2f56';
-      polyPath(w.poly);
+    // 물
+    for (const w of ovWater) {
+      const p = w.poly;
+      g.fillStyle = '#103765';
+      g.beginPath();
+      g.moveTo(X(p[0][0]), Z(p[0][1]));
+      for (let i = 1; i < p.length; i++) g.lineTo(X(p[i][0]), Z(p[i][1]));
+      g.closePath();
       g.fill();
     }
-    // 건물 외곽
-    g.fillStyle = '#1b2942';
-    g.strokeStyle = 'rgba(92, 122, 164, 0.28)';
-    g.lineWidth = 0.7;
-    for (const b of mapData.buildings) {
-      const poly = b.poly;
-      if (!poly || poly.length < 3) continue;
-      polyPath(poly);
-      g.fill();
-      if (b.area > 180) g.stroke();
-    }
-    // 도로: 케이스 → 노면 (실제 등급별 폭)
     g.lineJoin = 'round';
     g.lineCap = 'round';
-    g.strokeStyle = '#060c17';
-    for (const e of mapData.edges) {
+    for (const wl of ovWw) {
+      const p = wl.pts;
+      g.strokeStyle = '#0e2f56';
+      g.lineWidth = Math.max(0.5, (wl.kind === 'river' ? 14 : 5) * s);
+      g.beginPath();
+      g.moveTo(X(p[0][0]), Z(p[0][1]));
+      for (let i = 1; i < p.length; i++) g.lineTo(X(p[i][0]), Z(p[i][1]));
+      g.stroke();
+    }
+    // 도로: 케이스 → 등급별 노면
+    const edges = nav.edges;
+    g.strokeStyle = '#040912';
+    for (const e of edges) {
       const pts = e.pts;
-      g.lineWidth = (e.w + 3.2) * s;
+      g.lineWidth = Math.max(1.1, (e.w + 5) * s);
       g.beginPath();
       g.moveTo(X(pts[0][0]), Z(pts[0][1]));
       for (let i = 1; i < pts.length; i++) g.lineTo(X(pts[i][0]), Z(pts[i][1]));
       g.stroke();
     }
-    for (const e of mapData.edges) {
-      const pts = e.pts;
-      const cls = e.cls || 'residential';
-      g.strokeStyle = cls === 'secondary' || cls === 'secondary_link' ? '#5e78a8'
-        : cls === 'tertiary' || cls === 'tertiary_link' ? '#506896'
-        : cls === 'residential' || cls === 'living_street' || cls === 'unclassified' ? '#3d5179' : '#465b86';
-      g.lineWidth = Math.max(1.0, e.w * s);
-      g.beginPath();
-      g.moveTo(X(pts[0][0]), Z(pts[0][1]));
-      for (let i = 1; i < pts.length; i++) g.lineTo(X(pts[i][0]), Z(pts[i][1]));
-      g.stroke();
+    for (let rank = 0; rank <= 5; rank++) {
+      for (const e of edges) {
+        if (roadRank(e.cls) !== rank) continue;
+        const pts = e.pts;
+        g.strokeStyle = roadColor(e.cls);
+        const boost = rank >= 4 ? 1.9 : rank === 3 ? 1.55 : rank === 2 ? 1.15 : 0.95;
+        g.lineWidth = Math.max(rank >= 3 ? 0.95 : 0.6, e.w * s * boost);
+        g.beginPath();
+        g.moveTo(X(pts[0][0]), Z(pts[0][1]));
+        for (let i = 1; i < pts.length; i++) g.lineTo(X(pts[i][0]), Z(pts[i][1]));
+        g.stroke();
+      }
     }
     bmBaseReady = true;
-  }
-
-  function bmResize() {
-    const r = bmStage.getBoundingClientRect();
-    if (r.width < 10 || r.height < 10) return;
-    bmLastW = r.width;
-    bmLastH = r.height;
-    bmDpr = Math.min(2, window.devicePixelRatio || 1);
-    const w = Math.round(r.width * bmDpr), h = Math.round(r.height * bmDpr);
-    if (bmCanvas.width !== w || bmCanvas.height !== h) {
-      bmCanvas.width = w;
-      bmCanvas.height = h;
-    }
-    bmView.minS = Math.min(r.width / BM_W, r.height / BM_H) * 0.94;
-    bmView.maxS = bmView.minS * 16;
-    if (!(bmView.scale > 0)) {
-      bmView.scale = bmView.minS;
-      bmView.cx = BM_CX;
-      bmView.cz = BM_CZ;
-    }
-    bmView.scale = clamp(bmView.scale, bmView.minS, bmView.maxS);
-  }
-  function bmFit() {
-    const r = bmStage.getBoundingClientRect();
-    if (r.width < 10 || r.height < 10) return;
-    bmView.scale = Math.min(r.width / BM_W, r.height / BM_H) * 0.94;
-    bmView.cx = BM_CX;
-    bmView.cz = BM_CZ;
-  }
-  const bmSX = (x) => bmLastW / 2 + (x - bmView.cx) * bmView.scale;
-  const bmSY = (z) => bmLastH / 2 + (z - bmView.cz) * bmView.scale;
-  function bmWorldAt(sx, sy) {
-    return { x: (sx - bmLastW / 2) / bmView.scale + bmView.cx, z: (sy - bmLastH / 2) / bmView.scale + bmView.cz };
-  }
-  function bmZoomAt(sx, sy, factor) {
-    const old = bmView.scale;
-    const ns = clamp(old * factor, bmView.minS, bmView.maxS);
-    if (ns === old) return;
-    const wx = (sx - bmLastW / 2) / old + bmView.cx;
-    const wz = (sy - bmLastH / 2) / old + bmView.cz;
-    bmView.scale = ns;
-    bmView.cx = clamp(wx - (sx - bmLastW / 2) / ns, BM_X0, BM_X1);
-    bmView.cz = clamp(wz - (sy - bmLastH / 2) / ns, BM_Z0, BM_Z1);
   }
 
   function bmRoundRect(g, x, y, w, h, r) {
@@ -698,6 +468,55 @@ async function boot() {
     g.closePath();
   }
 
+  function bmResize() {
+    const r = bmStage.getBoundingClientRect();
+    if (r.width < 10 || r.height < 10) return;
+    bmLastW = r.width;
+    bmLastH = r.height;
+    bmDpr = Math.min(2, window.devicePixelRatio || 1);
+    const w = Math.round(r.width * bmDpr), h = Math.round(r.height * bmDpr);
+    if (bmCanvas.width !== w || bmCanvas.height !== h) {
+      bmCanvas.width = w;
+      bmCanvas.height = h;
+    }
+    bmView.minS = Math.min(r.width / BM_W, r.height / BM_H) * 0.94;
+    bmView.minFit = bmView.minS;
+    bmView.maxS = Math.max(0.72, bmView.minS * 44);
+    if (!(bmView.scale > 0)) {
+      bmView.scale = bmView.minS;
+      bmView.cx = BM_CX;
+      bmView.cz = BM_CZ;
+    }
+    bmView.scale = clamp(bmView.scale, bmView.minS, bmView.maxS);
+  }
+  function bmFit() {
+    bmBuildBaseLazy();
+    const r = bmStage.getBoundingClientRect();
+    if (r.width < 10 || r.height < 10) return;
+    bmView.minS = Math.min(r.width / BM_W, r.height / BM_H) * 0.94;
+    bmView.scale = bmView.minS;
+    bmView.cx = BM_CX;
+    bmView.cz = BM_CZ;
+  }
+  function bmBuildBaseLazy() {
+    if (!bmBaseReady) buildBigMapBase();
+  }
+  const bmSX = (x) => bmLastW / 2 + (x - bmView.cx) * bmView.scale;
+  const bmSY = (z) => bmLastH / 2 + (z - bmView.cz) * bmView.scale;
+  function bmWorldAt(sx, sy) {
+    return { x: (sx - bmLastW / 2) / bmView.scale + bmView.cx, z: (sy - bmLastH / 2) / bmView.scale + bmView.cz };
+  }
+  function bmZoomAt(sx, sy, factor) {
+    const old = bmView.scale;
+    const ns = clamp(old * factor, bmView.minS, bmView.maxS);
+    if (ns === old) return;
+    const wx = (sx - bmLastW / 2) / old + bmView.cx;
+    const wz = (sy - bmLastH / 2) / old + bmView.cz;
+    bmView.scale = ns;
+    bmView.cx = clamp(wx - (sx - bmLastW / 2) / ns, BM_X0, BM_X1);
+    bmView.cz = clamp(wz - (sy - bmLastH / 2) / ns, BM_Z0, BM_Z1);
+  }
+
   function bmDrawPolyline(g, poly, casing, width, color, dash) {
     if (!poly || poly.length < 2) return;
     g.save();
@@ -712,89 +531,215 @@ async function boot() {
     if (casing) {
       g.strokeStyle = casing;
       g.lineWidth = width + 3.4;
-      trace(); g.stroke();
+      trace();
+      g.stroke();
     }
     g.strokeStyle = color;
     g.lineWidth = width;
-    trace(); g.stroke();
+    trace();
+    g.stroke();
     g.restore();
+  }
+
+  function bmDrawVector(g) {
+    // 현재 뷰에 들어오는 물·녹지·도로만 벡터로 그린다(청크 버킷으로 컬링)
+    const sc = bmView.scale;
+    const vx0 = bmView.cx - bmLastW / 2 / sc, vx1 = bmView.cx + bmLastW / 2 / sc;
+    const vz0 = bmView.cz - bmLastH / 2 / sc, vz1 = bmView.cz + bmLastH / 2 / sc;
+    const inView = (b) => !(b[1] < vx0 || b[0] > vx1 || b[3] < vz0 || b[2] > vz1);
+    const X = bmSX, Y = bmSY;
+    for (const gr of ovGreen) {
+      if (!inView(gr.b)) continue;
+      const p = gr.poly;
+      g.fillStyle = '#102b22';
+      g.beginPath();
+      g.moveTo(X(p[0][0]), Y(p[0][1]));
+      for (let i = 1; i < p.length; i++) g.lineTo(X(p[i][0]), Y(p[i][1]));
+      g.closePath();
+      g.fill();
+    }
+    for (const w of ovWater) {
+      if (!inView(w.b)) continue;
+      const p = w.poly;
+      g.fillStyle = '#103765';
+      g.beginPath();
+      g.moveTo(X(p[0][0]), Y(p[0][1]));
+      for (let i = 1; i < p.length; i++) g.lineTo(X(p[i][0]), Y(p[i][1]));
+      g.closePath();
+      g.fill();
+    }
+    g.lineJoin = 'round';
+    g.lineCap = 'round';
+    for (const wl of ovWw) {
+      if (!inView(wl.b)) continue;
+      const p = wl.pts;
+      g.strokeStyle = '#14406f';
+      g.lineWidth = Math.max(1.2, (wl.kind === 'river' ? 16 : 6) * sc);
+      g.beginPath();
+      g.moveTo(X(p[0][0]), Y(p[0][1]));
+      for (let i = 1; i < p.length; i++) g.lineTo(X(p[i][0]), Y(p[i][1]));
+      g.stroke();
+    }
+    // 이 뷰에 걸치는 청크 버킷의 도로
+    const gx0 = Math.floor(vx0 / CHUNK), gx1 = Math.floor(vx1 / CHUNK);
+    const gz0 = Math.floor(vz0 / CHUNK), gz1 = Math.floor(vz1 / CHUNK);
+    const list = [];
+    const byCh = nav.edgesByChunk;
+    if (byCh) {
+      for (let gx = gx0; gx <= gx1; gx++) {
+        for (let gz = gz0; gz <= gz1; gz++) {
+          const arr = byCh.get(gx + '_' + gz);
+          if (!arr) continue;
+          for (const gi of arr) {
+            const e = nav.edges[gi];
+            if (e.maxX < vx0 - 20 || e.minX > vx1 + 20 || e.maxZ < vz0 - 20 || e.minZ > vz1 + 20) continue;
+            list.push(e);
+          }
+        }
+      }
+    }
+    // 케이스
+    g.strokeStyle = '#050b15';
+    for (const e of list) {
+      const pts = e.pts;
+      g.lineWidth = Math.max(2.0, (e.w + 3.5) * sc);
+      g.beginPath();
+      g.moveTo(X(pts[0][0]), Y(pts[0][1]));
+      for (let i = 1; i < pts.length; i++) g.lineTo(X(pts[i][0]), Y(pts[i][1]));
+      g.stroke();
+    }
+    // 노면 (중요 간선이 위로 오게)
+    for (let rank = 0; rank <= 5; rank++) {
+      for (const e of list) {
+        if (roadRank(e.cls) !== rank) continue;
+        const pts = e.pts;
+        g.strokeStyle = roadColor(e.cls);
+        g.lineWidth = Math.max(rank >= 3 ? 1.5 : 1.1, e.w * sc * (rank >= 3 ? 0.9 : 0.8));
+        g.beginPath();
+        g.moveTo(X(pts[0][0]), Y(pts[0][1]));
+        for (let i = 1; i < pts.length; i++) g.lineTo(X(pts[i][0]), Y(pts[i][1]));
+        g.stroke();
+      }
+    }
   }
 
   function drawBigMap() {
     if (!bmOpen || bmLastW < 10 || bmLastH < 10) return;
-    if (bmMode.overview) { drawOverview(); return; }
-    buildBigMapBase();
+    bmBuildBaseLazy();
     const g = bmCanvas.getContext('2d', { willReadFrequently: true });
     if (!g) return;
     g.setTransform(bmDpr, 0, 0, bmDpr, 0, 0);
     g.clearRect(0, 0, bmLastW, bmLastH);
     g.fillStyle = '#08101f';
     g.fillRect(0, 0, bmLastW, bmLastH);
-    // 정적 베이스 지도
-    const x0 = bmSX(BM_X0), y0 = bmSY(BM_Z0), spanW = BM_W * bmView.scale, spanH = BM_H * bmView.scale;
-    g.imageSmoothingEnabled = true;
-    g.drawImage(bmBase, 0, 0, bmBase.width, bmBase.height, x0, y0, spanW, spanH);
+    const sc = bmView.scale;
+    if (sc < vectorThreshold()) {
+      // 광역: 미리 그린 고해상 베이스 지도 블릿 (한 장으로 이어진 지도)
+      const x0 = bmSX(BM_X0), y0 = bmSY(BM_Z0);
+      g.imageSmoothingEnabled = true;
+      g.drawImage(bmBase, 0, 0, bmBase.width, bmBase.height, x0, y0, BM_W * sc, BM_H * sc);
+      // 축소 상태에서도 간선도로(국도 2·19호선, 남해고속도로 등)가 또렷이 이어져 보이도록 굵은 실선 오버레이
+      if (sc < 0.06) {
+        const vx0 = bmView.cx - bmLastW / 2 / sc - 200, vx1 = bmView.cx + bmLastW / 2 / sc + 200;
+        const vz0 = bmView.cz - bmLastH / 2 / sc - 200, vz1 = bmView.cz + bmLastH / 2 / sc + 200;
+        g.lineJoin = 'round';
+        g.lineCap = 'round';
+        const ovW = [0.62, 0.75, 1.0, 1.75, 1.9, 2.1];
+        for (let rank = 1; rank <= 5; rank++) {
+          g.globalAlpha = rank <= 1 ? 0.78 : 1;
+          for (const e of nav.edges) {
+            if (roadRank(e.cls) !== rank) continue;
+            if (e.maxX < vx0 || e.minX > vx1 || e.maxZ < vz0 || e.minZ > vz1) continue;
+            const pts = e.pts;
+            g.strokeStyle = roadColor(e.cls);
+            g.lineWidth = Math.max(ovW[rank], e.w * sc * 1.25);
+            g.beginPath();
+            g.moveTo(bmSX(pts[0][0]), bmSY(pts[0][1]));
+            for (let i = 1; i < pts.length; i++) g.lineTo(bmSX(pts[i][0]), bmSY(pts[i][1]));
+            g.stroke();
+          }
+        }
+        g.globalAlpha = 1;
+      }
+    } else {
+      bmDrawVector(g);
+    }
 
     const ms = game.getMapState();
-    // 핀 경로(있다면) — 배달 경로가 없을 때만
-    if (!ms.orderRoute && ms.pinRoute) bmDrawPolyline(g, ms.pinRoute, '#2a1d05', 4.0, '#ffd166', null);
-    // 픽업·배달 경로
+    // 핀 경로(배달 경로 없을 때) · 픽업/배달 경로
+    if (!ms.orderRoute && ms.pinRoute) bmDrawPolyline(g, ms.pinRoute, '#2a1d05', Math.max(2.6, 4.0), '#ffd166', null);
     if (ms.orderRoute) bmDrawPolyline(g, ms.orderRoute, '#072430', 4.0, '#38e1ff', null);
 
     const occupied = [];
     const overlaps = (r) => occupied.some((o) => !(r.x + r.w < o.x - 4 || r.x > o.x + o.w + 4 || r.y + r.h < o.y - 4 || r.y > o.y + o.h + 4));
     const inBounds = (r) => r.x >= 3 && r.y >= 3 && r.x + r.w <= bmLastW - 3 && r.y + r.h <= bmLastH - 3;
 
-    // 랜드마크 점 + 라벨
-    g.font = "800 11.5px 'Pretendard Variable', Pretendard, 'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', sans-serif";
-    g.textBaseline = 'middle';
-    const dots = [];
-    for (const lm of BM_LABELS) {
-      const sx = bmSX(lm.x), sy = bmSY(lm.z);
-      if (sx < -60 || sx > bmLastW + 60 || sy < -60 || sy > bmLastH + 60) continue;
-      dots.push({ lm, sx, sy });
-      g.beginPath();
-      g.arc(sx, sy, lm.hot ? 4.4 : 3.6, 0, 6.283);
-      g.fillStyle = lm.hot ? '#ffd166' : '#dce9fb';
-      g.fill();
-      g.lineWidth = 1.6;
-      g.strokeStyle = '#08101f';
-      g.stroke();
+    // ── 라벨: 확대 정도에 따라 지명 → 랜드마크 → 세부 POI ──
+    const cand = [];
+    for (const p of bmPlaces) {
+      if (p.prio === 1) cand.push({ name: p.name, x: p.x, z: p.z, prio: 1, cls: 'place-city' });
+      else cand.push({ name: p.name, x: p.x, z: p.z, prio: 4, cls: 'place-town' });
     }
-    const labels = dots.slice().sort((a, b) => a.lm.prio - b.lm.prio || a.sx - b.sx);
-    for (const d of labels) {
-      const text = d.lm.name;
-      const tw = g.measureText(text).width;
-      const w = Math.ceil(tw) + 16, h = 21;
+    for (const lm of bmLandmarks) {
+      if (lm.prio === 1 && sc >= 0.035) cand.push({ name: lm.name, x: lm.x, z: lm.z, prio: 2, cls: lm.hot ? 'lm-hot' : 'lm' });
+      else if (lm.prio === 2 && sc >= 0.07) cand.push({ name: lm.name, x: lm.x, z: lm.z, prio: 6, cls: 'lm' });
+      else if (lm.prio === 3 && sc >= 0.12) cand.push({ name: lm.name, x: lm.x, z: lm.z, prio: 8, cls: 'lm' });
+    }
+    if (sc >= 0.085) {
+      const named = cand.map((c) => ({ name: c.name, x: c.x, z: c.z }));
+      for (const l of bmLabels) {
+        if (named.some((c) => c.name === l.name && Math.hypot(c.x - l.x, c.z - l.z) < 220)) continue;
+        cand.push({ name: l.name, x: l.x, z: l.z, prio: 10 + (l.prio || 2), cls: l.kind === 'water' ? 'water' : 'poi' });
+      }
+    }
+    cand.sort((a, b) => a.prio - b.prio);
+    g.textBaseline = 'middle';
+    const dotPts = [];
+    for (const c of cand) {
+      const sx = bmSX(c.x), sy = bmSY(c.z);
+      if (sx < -80 || sx > bmLastW + 80 || sy < -60 || sy > bmLastH + 60) continue;
+      const big = c.cls === 'place-city' || c.cls === 'lm-hot';
+      const size = c.cls === 'place-city' ? 13 : c.cls === 'place-town' ? 11.5 : 11.5;
+      g.font = `800 ${size}px 'Pretendard Variable', Pretendard, 'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', sans-serif`;
+      const tw = g.measureText(c.name).width;
+      const w = Math.ceil(tw) + 15, h = big ? 23 : 21;
       const cands = [
-        { x: d.sx - w / 2, y: d.sy - h - 8 },
-        { x: d.sx - w / 2, y: d.sy + 8 },
-        { x: d.sx + 10, y: d.sy - h / 2 },
-        { x: d.sx - w - 10, y: d.sy - h / 2 },
-        { x: d.sx - w / 2, y: d.sy - h - 30 },
+        { x: sx - w / 2, y: sy - h - 8 },
+        { x: sx - w / 2, y: sy + 8 },
+        { x: sx + 9, y: sy - h / 2 },
+        { x: sx - w - 9, y: sy - h / 2 },
+        { x: sx - w / 2, y: sy - h - 30 },
+        { x: sx - w / 2, y: sy + 30 },
       ];
       let pick = null;
-      for (const c of cands) {
-        const rr = { x: c.x, y: c.y, w, h };
+      for (const cc of cands) {
+        const rr = { x: cc.x, y: cc.y, w, h };
         if (inBounds(rr) && !overlaps(rr)) { pick = rr; break; }
       }
       if (!pick) {
-        if (d.lm.prio <= 1) {
-          // 핵심 랜드마크는 겹쳐도 자리를 비켜서라도 이름을 보여준다
-          const c = cands.find((cc) => inBounds({ x: cc.x, y: cc.y, w, h }));
-          pick = c ? { x: c.x, y: c.y, w, h } : null;
+        if (c.prio <= 2) {
+          const cc = cands.find((q) => inBounds({ x: q.x, y: q.y, w, h }));
+          pick = cc ? { x: cc.x, y: cc.y, w, h } : null;
         }
         if (!pick) continue;
       }
       occupied.push(pick);
+      if (c.cls !== 'place-city' && c.cls !== 'lm-hot') dotPts.push({ x: sx, y: sy });
       bmRoundRect(g, pick.x, pick.y, pick.w, pick.h, 7);
-      g.fillStyle = d.lm.hot ? 'rgba(54, 38, 8, 0.93)' : 'rgba(7, 13, 26, 0.88)';
+      g.fillStyle = c.cls === 'lm-hot' ? 'rgba(54, 38, 8, 0.93)' : c.cls === 'place-city' ? 'rgba(12, 26, 48, 0.94)' : 'rgba(7, 13, 26, 0.88)';
       g.fill();
       g.lineWidth = 1.2;
-      g.strokeStyle = d.lm.hot ? 'rgba(255, 209, 102, 0.75)' : 'rgba(160, 190, 230, 0.36)';
+      g.strokeStyle = c.cls === 'lm-hot' ? 'rgba(255, 209, 102, 0.78)' : c.cls === 'place-city' ? 'rgba(140, 190, 255, 0.7)' : c.cls === 'place-town' ? 'rgba(150, 210, 190, 0.5)' : 'rgba(160, 190, 230, 0.36)';
       g.stroke();
-      g.fillStyle = d.lm.hot ? '#ffe2a0' : '#f0f6ff';
-      g.fillText(text, pick.x + 8, pick.y + pick.h / 2 + 0.5);
+      g.fillStyle = c.cls === 'lm-hot' ? '#ffe2a0' : c.cls === 'place-city' ? '#cfe6ff' : c.cls === 'place-town' ? '#d6f3e6' : c.cls === 'water' ? '#9fd0ff' : '#f0f6ff';
+      g.fillText(c.name, pick.x + 8, pick.y + pick.h / 2 + 0.5);
+    }
+    // 라벨에 붙지 않은 지명·랜드마크 점
+    g.fillStyle = '#dce9fb';
+    for (const d of dotPts) {
+      g.beginPath();
+      g.arc(d.x, d.y, 2.6, 0, 6.283);
+      g.fill();
     }
 
     // 픽업·배달 마커 (둘 다 표시)
@@ -819,7 +764,8 @@ async function boot() {
         g.moveTo(sx, sy - 4.5);
         g.lineTo(sx + 4.2, sy + 3.4);
         g.lineTo(sx - 4.2, sy + 3.4);
-        g.closePath(); g.fill();
+        g.closePath();
+        g.fill();
       }
     };
     if (ms.shop) drawStop(ms.shop, '#ffb020', 'pickup', ms.targetKind === 'pickup');
@@ -835,9 +781,13 @@ async function boot() {
         if (!overlaps(rr) && inBounds(rr)) {
           occupied.push(rr);
           bmRoundRect(g, rr.x, rr.y, rr.w, rr.h, 6);
-          g.fillStyle = 'rgba(7, 13, 26, 0.9)'; g.fill();
-          g.strokeStyle = col; g.lineWidth = 1; g.stroke();
-          g.fillStyle = col; g.fillText(text, rr.x + 7, rr.y + rr.h / 2 + 0.5);
+          g.fillStyle = 'rgba(7, 13, 26, 0.9)';
+          g.fill();
+          g.strokeStyle = col;
+          g.lineWidth = 1;
+          g.stroke();
+          g.fillStyle = col;
+          g.fillText(text, rr.x + 7, rr.y + rr.h / 2 + 0.5);
         }
       }
     }
@@ -850,14 +800,19 @@ async function boot() {
       g.shadowBlur = 6;
       g.shadowOffsetY = 2;
       bmRoundRect(g, sx - 1.8, sy - 30, 3.6, 18, 1.8);
-      g.fillStyle = '#ff6675'; g.fill();
+      g.fillStyle = '#ff6675';
+      g.fill();
       g.beginPath();
       g.arc(sx, sy - 31, 8.5, 0, 6.283);
-      g.fillStyle = '#ff6675'; g.fill();
-      g.lineWidth = 2.2; g.strokeStyle = '#ffffff'; g.stroke();
+      g.fillStyle = '#ff6675';
+      g.fill();
+      g.lineWidth = 2.2;
+      g.strokeStyle = '#ffffff';
+      g.stroke();
       g.beginPath();
       g.arc(sx, sy - 31, 3.0, 0, 6.283);
-      g.fillStyle = '#fff'; g.fill();
+      g.fillStyle = '#fff';
+      g.fill();
       g.restore();
     }
 
@@ -890,19 +845,22 @@ async function boot() {
 
     // 축척 바 + 출처
     {
-      const targets = [50, 100, 200, 500, 1000, 2000];
+      const targets = [50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000];
       let pick = targets[0];
       for (const t of targets) {
-        const px = t * bmView.scale;
+        const px = t * sc;
         if (px <= 130) pick = t;
         if (px >= 55 && px <= 130) { pick = t; break; }
       }
-      const bw = pick * bmView.scale;
+      const bw = pick * sc;
       const bx = bmLastW - bw - 14, by = bmLastH - 27;
       g.strokeStyle = 'rgba(235, 243, 255, 0.85)';
       g.lineWidth = 2;
       g.beginPath();
-      g.moveTo(bx, by - 4); g.lineTo(bx, by + 1); g.lineTo(bx + bw, by + 1); g.lineTo(bx + bw, by - 4);
+      g.moveTo(bx, by - 4);
+      g.lineTo(bx, by + 1);
+      g.lineTo(bx + bw, by + 1);
+      g.lineTo(bx + bw, by - 4);
       g.stroke();
       g.font = "800 10px 'Pretendard Variable', Pretendard, 'Apple SD Gothic Neo', sans-serif";
       g.textAlign = 'right';
@@ -930,30 +888,20 @@ async function boot() {
       bmInfo.innerHTML = `<b>${escHtml(bmPin.road || '도로')}</b> 인근${rd} · 좌표 (${Math.round(bmPin.x)}, ${Math.round(bmPin.z)}) · 내 위치에서 ${fmtDist(d)}`;
     }
     if (bmSub) {
-      bmSub.textContent = bmMode.overview
-        ? `전체 권역 지도 (진주 ${regionList.filter((r) => (r.group || 'jinju') === 'jinju').length} + 하동 ${regionList.filter((r) => r.group === 'hadong').length}개 권역) · 권역을 누르면 그 지역으로 이동 · 현재 ${regionInfo.name}`
-        : (activeOrder
-          ? (ms.dispatchEnabled ? '배달 중 · 배차 받기 ON · 지도를 눌러 위치를 찍을 수 있습니다' : '배달 중 · 배차 안받기 OFF · 지도를 눌러 위치를 찍을 수 있습니다')
-          : (ms.dispatchEnabled ? '배차 받기 ON · 지도를 눌러 핀을 꽂으세요 · 드래그 이동 · 휠/핀치 확대' : '배차 안받기 OFF · 지도를 눌러 핀을 꽂으세요 · 드래그 이동 · 휠/핀치 확대'));
-    }
-    if (bmOvBtn) {
-      bmOvBtn.classList.toggle('active', bmMode.overview);
-      bmOvBtn.textContent = bmMode.overview ? '현재 권역 지도' : '전체 권역 지도';
-      bmOvBtn.setAttribute('aria-pressed', bmMode.overview ? 'true' : 'false');
-    }
-    bmModal.classList.toggle('ov-mode', bmMode.overview);
-    if (bmMode.overview) {
-      bmInfo.textContent = '전체 권역 지도 — 권역 이름을 누르면 그 권역을 불러옵니다 (권역 파일은 이동할 때 하나만 내려받습니다)';
-      bmClear.disabled = !hasPin && !game.state.pin;
-      bmNavPin.disabled = true;
-      bmTeleport.disabled = true;
-      return;
+      const km = (b) => Math.round((b[1] - b[0] + b[3] - b[2]) / 1000);
+      bmSub.textContent = activeOrder
+        ? (ms.dispatchEnabled ? '배달 중 · 배차 받기 ON · 지도를 눌러 위치를 찍을 수 있습니다' : '배달 중 · 배차 안받기 OFF · 지도를 눌러 위치를 찍을 수 있습니다')
+        : (ms.dispatchEnabled ? '진주~하동 연속 지도 · 배차 받기 ON · 눌러서 핀 · 드래그 이동 · 휠/핀치 확대' : '진주~하동 연속 지도 · 배차 안받기 OFF · 눌러서 핀 · 드래그 이동 · 휠/핀치 확대');
     }
     bmClear.disabled = !hasPin && !game.state.pin;
     bmNavPin.disabled = !hasPin || activeOrder;
     bmNavPin.textContent = activeOrder ? '배달 중 (목적지 고정)' : '내비 목적지로 설정';
     bmTeleport.disabled = !hasPin || ms.phase !== 'wait' || activeOrder;
     bmTeleport.title = ms.phase === 'wait' && !activeOrder ? '핀 위치로 바로 이동합니다' : '자유 주행(배차 대기) 중에만 이동할 수 있습니다';
+  }
+
+  function escHtml(s) {
+    return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   }
 
   function bmPlacePinAt(sx, sy) {
@@ -979,12 +927,6 @@ async function boot() {
     e.preventDefault();
     try { bmCanvas.setPointerCapture(e.pointerId); } catch (_) {}
     const p = bmPointerLocal(e);
-    if (bmMode.overview) {
-      // 광역 뷰: 끌기·확대 없이 누른 권역으로 이동
-      bmPointers.set(e.pointerId, p);
-      bmDrag = { id: e.pointerId, sx: p.x, sy: p.y, cx: bmView.cx, cz: bmView.cz, moved: false, t0: performance.now(), ov: true };
-      return;
-    }
     bmPointers.set(e.pointerId, p);
     if (bmPointers.size === 1) {
       bmDrag = { id: e.pointerId, sx: p.x, sy: p.y, cx: bmView.cx, cz: bmView.cz, moved: false, t0: performance.now() };
@@ -1002,7 +944,6 @@ async function boot() {
     e.preventDefault();
     const p = bmPointerLocal(e);
     bmPointers.set(e.pointerId, p);
-    if (bmMode.overview) return;
     if (bmPointers.size === 2 && bmPinch) {
       const pts = [...bmPointers.values()];
       const d = Math.max(1, Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y));
@@ -1032,21 +973,14 @@ async function boot() {
     bmPointers.delete(e.pointerId);
     if (bmDrag && bmDrag.id === e.pointerId) {
       const isTap = !bmDrag.moved && !bmIgnoreTap && bmPointers.size === 0 && performance.now() - bmDrag.t0 < 650;
-      const wasOv = bmDrag.ov;
       bmDrag = null;
-      if (isTap && bmOpen) {
-        if (wasOv || bmMode.overview) {
-          const rid = overviewHit(p.x, p.y);
-          if (rid) switchRegion(rid);
-        } else bmPlacePinAt(p.x, p.y);
-      }
+      if (isTap && bmOpen) bmPlacePinAt(p.x, p.y);
     }
     if (bmPointers.size === 0) {
       bmPinch = null;
       bmDrag = null;
       bmIgnoreTap = false;
     } else if (bmPointers.size === 1 && bmPinch) {
-      // 핀치 후 한 손가락만 남으면 그 손가락으로 다시 패닝하지 않고 들어올릴 때까지 무시
       bmPinch = null;
       bmIgnoreTap = true;
     }
@@ -1059,7 +993,7 @@ async function boot() {
     if (bmOpen) { buildBigMapBase(); drawBigMap(); }
   });
   bmCanvas.addEventListener('wheel', (e) => {
-    if (!bmOpen || bmMode.overview) return;
+    if (!bmOpen) return;
     e.preventDefault();
     const p = bmPointerLocal(e);
     bmZoomAt(p.x, p.y, Math.exp(-e.deltaY * 0.0015));
@@ -1072,18 +1006,62 @@ async function boot() {
     drawBigMap();
   });
 
+  function buildRegionBar() {
+    const wrap = $('bmRegionChips');
+    if (!wrap) return;
+    wrap.innerHTML = '';
+    for (const grp of JUMP_DEFS) {
+      if (!grp.resolved.length) continue;
+      const g = document.createElement('div');
+      g.className = 'bm-rgroup';
+      const t = document.createElement('span');
+      t.className = 'bm-rgroup-name';
+      t.textContent = grp.g;
+      g.appendChild(t);
+      for (const it of grp.resolved) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'bm-rchip';
+        b.dataset.jump = it.n;
+        b.textContent = it.n;
+        b.title = it.n + ' 지역으로 지도 이동';
+        b.addEventListener('click', () => jumpMapTo(it.x, it.z, it.n));
+        g.appendChild(b);
+      }
+      wrap.appendChild(g);
+    }
+    updateJumpCurrent();
+  }
+  function updateJumpCurrent() {
+    if (!bmOpen) return;
+    const s = player.state;
+    let best = null, bd = 3200;
+    for (const jp of jumpPoints) {
+      const d = Math.hypot(jp.x - s.x, jp.z - s.z);
+      if (d < bd) { bd = d; best = jp.n; }
+    }
+    document.querySelectorAll('.bm-rchip').forEach((b) => b.classList.toggle('current', b.dataset.jump === best));
+  }
+  function jumpMapTo(x, z, name) {
+    bmView.cx = clamp(x, BM_X0, BM_X1);
+    bmView.cz = clamp(z, BM_Z0, BM_Z1);
+    bmView.scale = clamp(Math.max(bmView.scale, bmView.minS * 13), bmView.minS, bmView.maxS);
+    document.querySelectorAll('.bm-rchip').forEach((b) => b.classList.toggle('current', b.dataset.jump === name));
+    drawBigMap();
+  }
+
   function openBigMap() {
     if (game.state.mapOpen || bmOpen) return;
     if (!game.setMapOpen(true)) return;
     bmOpen = true;
-    bmMode.overview = false;
     bmModal.classList.remove('hidden');
     bmResize();
     bmFit();
     const ms = game.getMapState();
     bmPin = ms.pin ? { ...ms.pin } : null;
     bmUpdateUI();
-    requestAnimationFrame(() => { if (bmOpen) { bmResize(); drawBigMap(); } });
+    updateJumpCurrent();
+    requestAnimationFrame(() => { if (bmOpen) { bmResize(); bmFit(); drawBigMap(); } });
   }
   function closeBigMap() {
     if (!bmOpen) return;
@@ -1094,34 +1072,21 @@ async function boot() {
     game.setMapOpen(false);
     bmModal.classList.add('hidden');
   }
-  function toggleBigMap() {
-    if (bmOpen) closeBigMap();
-    else openBigMap();
-  }
 
   $('btnMap').addEventListener('click', (e) => { e.preventDefault(); openBigMap(); });
   $('phoneExpand').addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); openBigMap(); });
   $('phone').addEventListener('click', (e) => { e.preventDefault(); if (game.phase !== 'title') openBigMap(); });
   $('btnBigmapClose').addEventListener('click', (e) => { e.preventDefault(); closeBigMap(); });
-  $('bmZoomIn').addEventListener('click', () => { if (bmMode.overview) return; bmZoomAt(bmLastW / 2, bmLastH / 2, 1.4); drawBigMap(); });
-  $('bmZoomOut').addEventListener('click', () => { if (bmMode.overview) return; bmZoomAt(bmLastW / 2, bmLastH / 2, 1 / 1.4); drawBigMap(); });
-  $('bmFit').addEventListener('click', () => { if (bmMode.overview) { bmMode.overview = false; bmUpdateUI(); } bmFit(); drawBigMap(); });
+  $('bmZoomIn').addEventListener('click', () => { bmZoomAt(bmLastW / 2, bmLastH / 2, 1.5); drawBigMap(); });
+  $('bmZoomOut').addEventListener('click', () => { bmZoomAt(bmLastW / 2, bmLastH / 2, 1 / 1.5); drawBigMap(); });
+  $('bmFit').addEventListener('click', () => { bmFit(); drawBigMap(); });
   $('bmLocate').addEventListener('click', () => {
-    if (bmMode.overview) { bmMode.overview = false; bmUpdateUI(); }
     const ms = game.getMapState();
-    bmView.scale = clamp(Math.max(bmView.scale, bmView.minS * 2.8), bmView.minS, bmView.maxS);
+    bmView.scale = clamp(Math.max(bmView.scale, bmView.minS * 14), bmView.minS, bmView.maxS);
     bmView.cx = clamp(ms.px, BM_X0, BM_X1);
     bmView.cz = clamp(ms.pz, BM_Z0, BM_Z1);
     drawBigMap();
   });
-  if (bmOvBtn) {
-    bmOvBtn.addEventListener('click', () => {
-      if (!regionList.length) return;
-      bmMode.overview = !bmMode.overview;
-      bmUpdateUI();
-      drawBigMap();
-    });
-  }
   buildRegionBar();
   bmClear.addEventListener('click', () => {
     bmPin = null;
@@ -1133,15 +1098,32 @@ async function boot() {
     if (!bmPin) return;
     if (game.setNavigationPin(bmPin)) closeBigMap();
   });
-  bmTeleport.addEventListener('click', () => {
+  // 여기로 이동: 대상 청크가 로드된 뒤 안전하게 도로 위에 스냅 배치
+  bmTeleport.addEventListener('click', async () => {
     if (!bmPin) return;
     if (game.phase !== 'wait' || game.state.order) return;
-    if (game.setNavigationPin(bmPin, true)) {
-      const ok = game.teleportToPin();
-      game.clearNavigationPin(true);
-      bmPin = null;
-      if (ok) { cam.init = false; closeBigMap(); }
-      else { bmUpdateUI(); drawBigMap(); }
+    if (!game.setNavigationPin(bmPin, true)) return;
+    const pin = { ...bmPin };
+    bmTeleport.disabled = true;
+    const oldTxt = bmTeleport.textContent;
+    bmTeleport.textContent = '이동 준비 중…';
+    setLoader('이동할 지역을 불러오는 중…');
+    $('loader').classList.remove('hidden');
+    try {
+      await streamer.ensureArea(pin.x, pin.z);
+    } catch (err) { /* 청크 로드 실패 시에도 현재 위치에서 재시도 가능 */ }
+    $('loader').classList.add('hidden');
+    bmTeleport.textContent = oldTxt;
+    const ok = game.teleportToPin();
+    game.clearNavigationPin(true);
+    bmPin = null;
+    if (ok) {
+      cam.init = false;
+      streamer.updatePlayer(pin.x, pin.z);
+      closeBigMap();
+    } else {
+      bmUpdateUI();
+      drawBigMap();
     }
   });
   game.state.onTeleport = () => { cam.init = false; };
@@ -1188,19 +1170,17 @@ async function boot() {
     const ratio = clamp(s.speed / v.top, 0, 1.3);
     const fx = Math.sin(s.heading),
       fz = Math.cos(s.heading);
-    const rx = fz, rz = -fx; // 오른쪽 벡터
+    const rx = fz, rz = -fx;
     const vibK = Math.min(1, s.speed / 10);
     if (cam.mode === 'third') {
       const wantDist = 5.05 + Math.min(3.1, s.speed * 0.068);
-      // 코너링: 카메라가 바깥쪽으로 살짝 쏠리며 지연 추적 (속도가 높을수록 더 늦게 따라붙음)
       const sway = -s.lean * 1.15;
-      // 카메라가 건물·상점 벽 안으로 들어가지 않도록 플레이어 뒤쪽을 훑어 거리 단축
       let dist = wantDist;
       for (let i = 1; i <= 6; i++) {
         const dd = (wantDist * i) / 6;
         const cx = s.x - fx * dd + rx * sway * (dd / wantDist);
         const cz = s.z - fz * dd + rz * sway * (dd / wantDist);
-        if (world.collideCircle(cx, cz, 0.45)) {
+        if (streamer.collideCircle(cx, cz, 0.45)) {
           dist = Math.max(1.25, (wantDist * (i - 1)) / 6);
           break;
         }
@@ -1218,11 +1198,9 @@ async function boot() {
       cam.pos.x += (tx - cam.pos.x) * k;
       cam.pos.y += (ty - cam.pos.y) * k;
       cam.pos.z += (tz - cam.pos.z) * k;
-      // 순간이동·벽 충돌 시 카메라가 벽 안에 남지 않게 보정
-      const fix = world.collideCircle(cam.pos.x, cam.pos.z, 0.4);
+      const fix = streamer.collideCircle(cam.pos.x, cam.pos.z, 0.4);
       if (fix) { cam.pos.x = fix.x; cam.pos.z = fix.z; }
       camera.position.copy(cam.pos);
-      // 주행 노면 진동 (속도 비례 미세 흔들림)
       const vibration = vibK * 0.016;
       camera.position.x += Math.sin(t * 37.0) * vibration * 0.6 + (Math.random() - 0.5) * vibration;
       camera.position.y += Math.sin(t * 29.0) * vibration * 0.85 + (Math.random() - 0.5) * vibration;
@@ -1261,13 +1239,14 @@ async function boot() {
     }
   }
 
-  // 타이틀: 영천강 교량(또는 최장 간선도로) 위를 미끄러지듯 주행
+  // 타이틀: 충무공동(혁신도시) 안의 가장 긴 교량 위를 미끄러지듯 주행
   const flyEdge = (() => {
+    const hub = nav.edges.filter((e) => e.minX >= -3600 && e.maxX <= 2400 && e.minZ >= -3200 && e.maxZ <= 3400);
+    const bridges = hub.filter((e) => e.bridge);
+    const pool = bridges.length ? bridges : hub;
     let best = null;
-    for (const e of nav.edges) {
-      if (e.bridge && (!best || e.len > best.len)) best = e;
-    }
-    return best || nav.edges.reduce((a, b) => (b.len > a.len ? b : a));
+    for (const e of pool) if (!best || e.len > best.len) best = e;
+    return best || nav.edges[0];
   })();
   const flyLane = flyEdge.lane.laneCenter;
   function updateFlythrough(t) {
@@ -1314,47 +1293,38 @@ async function boot() {
       game.tick(dt, input);
       traffic.update(dt, ambientT, null);
       updateFlythrough(ambientT);
-      world.update(dt, ambientT, camera, null);
+      streamer.flushDispose();
+      streamer.pump();
+      streamer.update(dt, ambientT, camera, null);
       audio.updateEngine(0, 0, false);
     } else {
       if (!started) started = true;
       const s = player.state;
-      // 신호등·차량을 먼저 갱신해야 이번 프레임 플레이어 판정과 3D 신호등 색이 같은 시계를 쓴다
       traffic.update(game.paused ? 0 : dt, ambientT, { x: s.x, z: s.z });
       game.tick(dt, input);
-      world.update(dt, ambientT, camera, s);
+      streamer.updatePlayer(s.x, s.z);
+      streamer.flushDispose();
+      streamer.pump();
+      streamer.update(dt, ambientT, camera, s);
       updateCamera(dt, ambientT);
       const v = player.vehicle;
       audio.updateEngine(clamp(s.speed / v.top, 0, 1.2), input.throttle, !game.paused);
-      // 확대 지도는 열기·이동·확대·핀 조작·리사이즈 때만 다시 그린다 (열려 있는 동안 게임은 정지)
       if (!game.state.mapOpen && frame % 2 === 0) drawPhoneMinimap();
     }
 
-    // 확대 지도가 화면을 덮고 있는 동안은 3D를 다시 그리지 않는다 (배터리·GPU 절약, 2D 지도 렌더링 안정)
     if (!game.state.mapOpen) renderer.render(scene, camera);
 
-    // 자동 품질 조정 (저프레임 지속 시 해상도 단계 하향)
+    // (품질 자동 강하는 캔버스 재할당이 일부 환경에서 WebGL 컨텍스트 유실을 유발해 사용하지 않는다)
     fpsAvg = fpsAvg * 0.95 + (1 / Math.max(dt, 0.001)) * 0.05;
-    if (fpsAvg < 34) lowFpsTime += dt;
-    else lowFpsTime = Math.max(0, lowFpsTime - dt * 0.5);
-    if (lowFpsTime > 3.5 && quality < 2) {
-      quality++;
-      lowFpsTime = 0;
-      pixelRatio = quality === 1 ? Math.min(basePR, 1.4) : 1;
-      renderer.setPixelRatio(pixelRatio);
-      renderer.setSize(window.innerWidth, window.innerHeight, false);
-    }
   }
 
-  // 첫 프레임 렌더 후 로더 숨김
   game.setPreset(game.state.preset);
   setCamButton();
   resizePhone();
   await new Promise((r) => requestAnimationFrame(r));
   renderer.render(scene, camera);
   $('loader').classList.add('hidden');
-  window.__riderRush = { game, player, traffic, world, renderer, scene, camera, audio, input, THREE, nav };
-  window.__riderRush.mapData = mapData;
+  window.__riderRush = { game, player, traffic, world: streamer, renderer, scene, camera, audio, input, THREE, nav, ov, overview: ov, streamer, chunkKeyAt };
   window.__riderRushReady = true;
   last = performance.now();
   requestAnimationFrame(loop);

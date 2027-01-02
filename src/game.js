@@ -235,11 +235,20 @@ export function createGame(ctx) {
     if (G.phase !== 'wait') return false;
     const s = player.state;
     let pick = null;
+    const allShops = world.shops;
+    // 연속 월드: 전역 상점 목록에서 내 주변(2km) 상점을 우선 후보로 삼아 경로 탐색을 가볍게 유지
+    const nearShops = allShops.filter((sh) => Math.hypot(sh.x - s.x, sh.z - s.z) < 2000);
+    const shopPool = nearShops.length ? nearShops : allShops;
+    const dropPool = nearShops.length ? world.drops.filter((d) => Math.hypot(d.x - s.x, d.z - s.z) < 3600) : world.drops;
+    const dropsUse = dropPool.length ? dropPool : world.drops;
     for (let attempt = 0; attempt < 50; attempt++) {
-      const shop = world.shops[Math.floor(Math.random() * world.shops.length)];
+      const shop = shopPool[Math.floor(Math.random() * shopPool.length)];
+      if (!shop) break;
+      const eucl = Math.hypot(shop.x - s.x, shop.z - s.z);
+      if (eucl > 700) continue; // 경로 420m 이내 후보는 직선거리 700m 이내
       const pd = nav.buildRoute(s.x, s.z, shop.x, shop.z).length;
       if (pd < 50 || pd > 420) continue;
-      const cands = world.drops.filter((d) => {
+      const cands = dropsUse.filter((d) => {
         if (d.id === shop.id || d.name === shop.name) return false;
         const dd0 = Math.hypot(d.x - shop.x, d.z - shop.z);
         return dd0 >= 110 && dd0 <= 850;
@@ -252,8 +261,8 @@ export function createGame(ctx) {
       break;
     }
     if (!pick) {
-      const shop = world.shops[Math.floor(Math.random() * world.shops.length)];
-      const drop = world.drops.filter((d) => d.id !== shop.id)[Math.floor(Math.random() * Math.max(1, world.drops.length - 1))] || world.drops[0];
+      const shop = shopPool[Math.floor(Math.random() * shopPool.length)];
+      const drop = dropsUse.filter((d) => d.id !== shop.id)[Math.floor(Math.random() * Math.max(1, dropsUse.length - 1))] || dropsUse[0];
       pick = {
         shop,
         drop,

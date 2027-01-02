@@ -27,6 +27,85 @@ function polyLength(poly) {
   return L;
 }
 
+
+// ── 엣지 객체 단위 기하 헬퍼 (전역 그래프·청크 로컬 뷰 공용) ───────────────
+export function pointOnEdge(e, d) {
+  d = clamp(d, 0, e.len);
+  let lo = 0, hi = e.cum.length - 1;
+  while (hi - lo > 1) {
+    const mid = (lo + hi) >> 1;
+    if (e.cum[mid] <= d) lo = mid;
+    else hi = mid;
+  }
+  const t = (d - e.cum[lo]) / Math.max(1e-6, e.cum[hi] - e.cum[lo]);
+  const p0 = e.pts[lo], p1 = e.pts[hi];
+  return [p0[0] + (p1[0] - p0[0]) * t, p0[1] + (p1[1] - p0[1]) * t];
+}
+
+// dir=+1: a→b 방향으로 distance(s) 지점, dir=-1: b→a 방향
+export function sampleOnEdge(e, dist, dir = 1) {
+  const s = dist;
+  const d = dir > 0 ? clamp(s, 0, e.len) : clamp(e.len - s, 0, e.len);
+  let lo = 0, hi = e.cum.length - 1;
+  while (hi - lo > 1) {
+    const mid = (lo + hi) >> 1;
+    if (e.cum[mid] <= d) lo = mid;
+    else hi = mid;
+  }
+  const t = (d - e.cum[lo]) / Math.max(1e-6, e.cum[hi] - e.cum[lo]);
+  const p0 = e.pts[lo], p1 = e.pts[hi];
+  const x = p0[0] + (p1[0] - p0[0]) * t;
+  const z = p0[1] + (p1[1] - p0[1]) * t;
+  let dx = p1[0] - p0[0], dz = p1[1] - p0[1];
+  const L = Math.hypot(dx, dz) || 1;
+  dx /= L; dz /= L;
+  if (dir < 0) { dx = -dx; dz = -dz; }
+  return { x, z, dx, dz, heading: Math.atan2(dx, dz) };
+}
+
+export function edgePolyBetweenObj(e, d0, d1) {
+  const out = [pointOnEdge(e, d0)];
+  if (d0 <= d1) {
+    for (let k = 0; k < e.pts.length; k++) {
+      if (e.cum[k] > d0 + 0.08 && e.cum[k] < d1 - 0.08) out.push(e.pts[k]);
+    }
+  } else {
+    for (let k = e.pts.length - 1; k >= 0; k--) {
+      if (e.cum[k] < d0 - 0.08 && e.cum[k] > d1 + 0.08) out.push(e.pts[k]);
+    }
+  }
+  out.push(pointOnEdge(e, d1));
+  return out;
+}
+
+export function nearestOnEdgeList(edgeList, x, z) {
+  let best = null;
+  for (const e of edgeList) {
+    if (best) {
+      const bx = x < e.minX ? e.minX - x : x > e.maxX ? x - e.maxX : 0;
+      const bz = z < e.minZ ? e.minZ - z : z > e.maxZ ? z - e.maxZ : 0;
+      if (bx * bx + bz * bz >= best.dist * best.dist) continue;
+    }
+    const pts = e.pts;
+    for (let k = 0; k < pts.length - 1; k++) {
+      const ax = pts[k][0], az = pts[k][1];
+      const dx = pts[k + 1][0] - ax, dz = pts[k + 1][1] - az;
+      const L2 = dx * dx + dz * dz;
+      let t = L2 > 1e-9 ? ((x - ax) * dx + (z - az) * dz) / L2 : 0;
+      t = clamp(t, 0, 1);
+      const px = ax + dx * t, pz = az + dz * t;
+      const dd = Math.hypot(x - px, z - pz);
+      if (!best || dd < best.dist) {
+        best = {
+          e: e.i, seg: k, t, x: px, z: pz, dist: dd,
+          da: e.cum[k] + (e.cum[k + 1] - e.cum[k]) * t,
+        };
+      }
+    }
+  }
+  return best;
+}
+
 const COL = {
   bg: '#060b16',
   water: '#0f2544',
@@ -146,84 +225,18 @@ export function createNav(map) {
     }
   }
 
-  // ── 엣지 위 위치 샘플링 ─────────────────────────────────────────
-  function pointAt(e, d) {
-    d = clamp(d, 0, e.len);
-    let lo = 0, hi = e.cum.length - 1;
-    while (hi - lo > 1) {
-      const mid = (lo + hi) >> 1;
-      if (e.cum[mid] <= d) lo = mid;
-      else hi = mid;
-    }
-    const t = (d - e.cum[lo]) / Math.max(1e-6, e.cum[hi] - e.cum[lo]);
-    const p0 = e.pts[lo], p1 = e.pts[hi];
-    return [p0[0] + (p1[0] - p0[0]) * t, p0[1] + (p1[1] - p0[1]) * t];
-  }
-
-  // dir=+1: a→b 방향으로 distance(s) 지점, dir=-1: b→a 방향
+  // ── 엣지 위 위치 샘플링 (엣지 객체 헬퍼 바인딩) ──────────────────
+  const pointAt = pointOnEdge;
   function sampleEdge(ei, dist, dir = 1) {
-    const e = edges[ei];
-    const s = dist;
-    const d = dir > 0 ? clamp(s, 0, e.len) : clamp(e.len - s, 0, e.len);
-    let lo = 0, hi = e.cum.length - 1;
-    while (hi - lo > 1) {
-      const mid = (lo + hi) >> 1;
-      if (e.cum[mid] <= d) lo = mid;
-      else hi = mid;
-    }
-    const t = (d - e.cum[lo]) / Math.max(1e-6, e.cum[hi] - e.cum[lo]);
-    const p0 = e.pts[lo], p1 = e.pts[hi];
-    const x = p0[0] + (p1[0] - p0[0]) * t;
-    const z = p0[1] + (p1[1] - p0[1]) * t;
-    let dx = p1[0] - p0[0], dz = p1[1] - p0[1];
-    const L = Math.hypot(dx, dz) || 1;
-    dx /= L; dz /= L;
-    if (dir < 0) { dx = -dx; dz = -dz; }
-    return { x, z, dx, dz, heading: Math.atan2(dx, dz) };
+    return sampleOnEdge(edges[ei], dist, dir);
   }
-
   function edgePolyBetween(e, d0, d1) {
-    const out = [pointAt(e, d0)];
-    if (d0 <= d1) {
-      for (let k = 0; k < e.pts.length; k++) {
-        if (e.cum[k] > d0 + 0.08 && e.cum[k] < d1 - 0.08) out.push(e.pts[k]);
-      }
-    } else {
-      for (let k = e.pts.length - 1; k >= 0; k--) {
-        if (e.cum[k] < d0 - 0.08 && e.cum[k] > d1 + 0.08) out.push(e.pts[k]);
-      }
-    }
-    out.push(pointAt(e, d1));
-    return out;
+    return edgePolyBetweenObj(e, d0, d1);
   }
 
   // ── 가장 가까운 도로 위의 점 ───────────────────────────────────
   function nearestOnGraph(x, z) {
-    let best = null;
-    for (const e of edges) {
-      if (best) {
-        const bx = x < e.minX ? e.minX - x : x > e.maxX ? x - e.maxX : 0;
-        const bz = z < e.minZ ? e.minZ - z : z > e.maxZ ? z - e.maxZ : 0;
-        if (bx * bx + bz * bz >= best.dist * best.dist) continue;
-      }
-      const pts = e.pts;
-      for (let k = 0; k < pts.length - 1; k++) {
-        const ax = pts[k][0], az = pts[k][1];
-        const dx = pts[k + 1][0] - ax, dz = pts[k + 1][1] - az;
-        const L2 = dx * dx + dz * dz;
-        let t = L2 > 1e-9 ? ((x - ax) * dx + (z - az) * dz) / L2 : 0;
-        t = clamp(t, 0, 1);
-        const px = ax + dx * t, pz = az + dz * t;
-        const dd = Math.hypot(x - px, z - pz);
-        if (!best || dd < best.dist) {
-          best = {
-            e: e.i, seg: k, t, x: px, z: pz, dist: dd,
-            da: e.cum[k] + (e.cum[k + 1] - e.cum[k]) * t,
-          };
-        }
-      }
-    }
-    return best;
+    return nearestOnEdgeList(edges, x, z);
   }
 
   // ── 엣지 방향 벡터 ─────────────────────────────────────────────

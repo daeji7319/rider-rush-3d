@@ -255,6 +255,64 @@ export function createTraffic(scene, world, nav) {
     }
   }
 
+  // ── 전역 그래프용: 라이더 주변으로 멀어진 차량 재배치 ──────────────
+  //  (연속 월드에서는 교통 그래프가 진주~하동 전역이라, 28대가 전역에 흩어지지 않게 플레이어 주변으로 모은다)
+  const nearEdgeCache = { key: '', list: [] };
+  function nearbyEdges(px, pz) {
+    const CH = 3000;
+    const pcx = Math.floor(px / CH), pcz = Math.floor(pz / CH);
+    const key = pcx + '_' + pcz;
+    if (nearEdgeCache.key === key) return nearEdgeCache.list;
+    const list = [];
+    const byCh = nav.edgesByChunk;
+    if (byCh) {
+      for (let dx = -1; dx <= 1; dx++) {
+        for (let dz = -1; dz <= 1; dz++) {
+          const arr = byCh.get(pcx + dx + '_' + (pcz + dz));
+          if (!arr) continue;
+          for (const gi of arr) {
+            const e = edges[gi];
+            if (e.len >= 32) list.push(gi);
+          }
+        }
+      }
+    }
+    nearEdgeCache.key = key;
+    nearEdgeCache.list = list;
+    return list;
+  }
+  function rehomeCars(px, pz) {
+    const cand = nearbyEdges(px, pz);
+    if (!cand.length) return;
+    for (const c of cars) {
+      const d = Math.hypot(c.pos.x - px, c.pos.z - pz);
+      if (d <= 250) continue;
+      for (let attempt = 0; attempt < 36; attempt++) {
+        const gi = cand[Math.floor(rnd() * cand.length)];
+        const e = edges[gi];
+        const dir = e.oneway ? 1 : rnd() < 0.5 ? 1 : -1;
+        const s = 5 + rnd() * (e.len - 10);
+        const smp = nav.sampleEdge(gi, s, dir);
+        const dd = Math.hypot(smp.x - px, smp.z - pz);
+        if (dd < 40 || dd > 210) continue;
+        if (cars.some((o) => o !== c && Math.hypot(o.pos.x - smp.x, o.pos.z - smp.z) < 22)) continue;
+        c.edge = gi;
+        c.dir = dir;
+        c.s = s;
+        c.lane = e.lane.laneCenter;
+        c.speed = c.maxSpeed * 0.5;
+        c.braking = false;
+        c.rotY = smp.heading;
+        const rx = -smp.dz, rz = smp.dx;
+        c.pos.x = smp.x + rx * c.lane;
+        c.pos.z = smp.z + rz * c.lane;
+        c.pos.fx = smp.dx;
+        c.pos.fz = smp.dz;
+        break;
+      }
+    }
+  }
+
   function chooseNextEdge(car, node) {
     const opts = [];
     for (const a of nav.adj[node]) {
@@ -487,6 +545,7 @@ export function createTraffic(scene, world, nav) {
   function update(dt, t, playerPos) {
     simTime += dt;
     updateSignals(simTime, false);
+    if (playerPos) rehomeCars(playerPos.x, playerPos.z);
     updateCars(dt, playerPos);
     updateDecals();
   }
