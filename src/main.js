@@ -74,8 +74,6 @@ async function boot() {
   renderer.toneMappingExposure = 1.15;
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-  // 그림자 맵은 매 프레임 다시 그리지 않고 3프레임마다(≈20Hz)만 갱신한다
-  renderer.shadowMap.autoUpdate = false;
 
   const scene = new THREE.Scene();
   // WebGL 컨텍스트 유실 시 복구를 허용(브라우저가 자동 복원할 수 있게 preventDefault)
@@ -1283,7 +1281,6 @@ async function boot() {
 
   function loop(now) {
     requestAnimationFrame(loop);
-    const shadowsOn = !!(streamer.preset && streamer.preset.shadows);
     let dt = (now - last) / 1000;
     last = now;
     if (!(dt > 0)) dt = 0.016;
@@ -1321,11 +1318,7 @@ async function boot() {
       }
     }
 
-    if (!game.state.mapOpen) {
-      // 그림자 맵은 3프레임마다만 갱신 (그림자가 켜진 프리셋에서만)
-      if (frame % 3 === 0 && shadowsOn) renderer.shadowMap.needsUpdate = true;
-      renderer.render(scene, camera);
-    }
+    if (!game.state.mapOpen) renderer.render(scene, camera);
 
     // (품질 자동 강하는 캔버스 재할당이 일부 환경에서 WebGL 컨텍스트 유실을 유발해 사용하지 않는다)
     fpsAvg = fpsAvg * 0.95 + (1 / Math.max(dt, 0.001)) * 0.05;
